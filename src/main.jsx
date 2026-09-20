@@ -10,7 +10,7 @@ import "./styles.css";
 
 const RIVE_CANVAS_MAX_DPR = 1.5;
 const VINE_SLEEP_AFTER_FRAMES = 55;
-const VINE_IDLE_FRAME_DELAY = 180;
+const VINE_IDLE_FRAME_DELAY = 160;
 
 function getCanvasRenderRatio() {
   return Math.min(window.devicePixelRatio || 1, RIVE_CANVAS_MAX_DPR);
@@ -3998,7 +3998,7 @@ function App() {
     <main className="page">
       <LenisSmoothScroll />
       <section className="section-1" aria-label="Portfolio hero">
-        <WebGLProceduralVines configs={vineConfigs} colors={vineColors} />
+        <ProceduralVines configs={vineConfigs} colors={vineColors} />
         <LogoTicker />
         <img
           className="corner-illustration corner-illustration-left"
