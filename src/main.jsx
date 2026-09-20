@@ -1,10 +1,20 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { Alignment, Fit, Layout, Rive } from "@rive-app/webgl2";
+import Lenis from "lenis";
 import { RIVE_VIEW_MODEL_VALUES } from "./rive-values";
-import { VINE_CONFIGS } from "./vine-values";
+import { VINE_CONFIGS, VINE_GLOBAL_COLORS } from "./vine-values";
 import { BOOK_CONFIG } from "./book-values";
+import { BORDER_SLICE_CONFIG } from "./slice-values";
 import "./styles.css";
+
+const RIVE_CANVAS_MAX_DPR = 1.5;
+const VINE_SLEEP_AFTER_FRAMES = 55;
+const VINE_IDLE_FRAME_DELAY = 180;
+
+function getCanvasRenderRatio() {
+  return Math.min(window.devicePixelRatio || 1, RIVE_CANVAS_MAX_DPR);
+}
 
 function detectViewModelPropertyType(property) {
   if (!property) return null;
@@ -250,6 +260,64 @@ function applyViewModelValues(controller, values) {
   });
 }
 
+function setRivePlayback(riveInstance, shouldPlay) {
+  if (!riveInstance) return;
+  try {
+    if (shouldPlay) {
+      riveInstance.play?.();
+    } else {
+      riveInstance.pause?.();
+    }
+  } catch (error) {
+    console.warn("Could not update Rive playback state", error);
+  }
+}
+
+function observeRiveVisibility(element, getRiveInstance) {
+  if (!element || typeof IntersectionObserver === "undefined") {
+    return () => {};
+  }
+
+  let isIntersecting = true;
+  const updatePlayback = () => {
+    setRivePlayback(getRiveInstance(), isIntersecting && !document.hidden);
+  };
+
+  const observer = new IntersectionObserver(
+    ([entry]) => {
+      isIntersecting = Boolean(entry?.isIntersecting);
+      updatePlayback();
+    },
+    {
+      root: null,
+      threshold: 0.01,
+    },
+  );
+
+  observer.observe(element);
+  document.addEventListener("visibilitychange", updatePlayback);
+
+  return () => {
+    observer.disconnect();
+    document.removeEventListener("visibilitychange", updatePlayback);
+  };
+}
+
+function isElementVisibleInViewport(element) {
+  if (!element) return true;
+  const rect = element.getBoundingClientRect();
+  return rect.bottom > 0 && rect.right > 0 && rect.top < window.innerHeight && rect.left < window.innerWidth;
+}
+
+function setRockMetafyHoverState(value) {
+  window.rockMetafyHoverState = value;
+  try {
+    window.rockMetafyRive?.setProperty("booleanProperty", value);
+  } catch (error) {
+    console.warn("Could not update rock-metafy booleanProperty", error);
+  }
+}
+
 function RivePropertyControl({ property, onChange, onRefresh }) {
   if (property.type === "number") {
     return (
@@ -462,7 +530,7 @@ function RiveDevPanel() {
   }
 
   return (
-    <aside className="rive-dev-panel" aria-label="Rive view model editor">
+    <aside className="rive-dev-panel" aria-label="Rive view model editor" data-lenis-prevent>
       <div className="rive-dev-header">
         <div>
           <strong>Rive VM</strong>
@@ -587,13 +655,10 @@ function RiveCanvas() {
 
     let riveInstance;
     let observer;
+    let visibilityCleanup;
 
     const sizeCanvas = () => {
-      const rect = canvas.getBoundingClientRect();
-      const ratio = window.devicePixelRatio || 1;
-      canvas.width = Math.max(1, Math.round(rect.width * ratio));
-      canvas.height = Math.max(1, Math.round(rect.height * ratio));
-      riveInstance?.resizeDrawingSurfaceToCanvas();
+      riveInstance?.resizeDrawingSurfaceToCanvas(getCanvasRenderRatio());
     };
 
     sizeCanvas();
@@ -609,7 +674,8 @@ function RiveCanvas() {
       }),
       onLoad: () => {
         sizeCanvas();
-        riveInstance.resizeDrawingSurfaceToCanvas();
+        riveInstance.resizeDrawingSurfaceToCanvas(getCanvasRenderRatio());
+        setRivePlayback(riveInstance, isElementVisibleInViewport(canvas) && !document.hidden);
 
         const controller = createRiveController(riveInstance);
         if (riveInstance.viewModelCount > 0) {
@@ -623,9 +689,11 @@ function RiveCanvas() {
 
     observer = new ResizeObserver(sizeCanvas);
     observer.observe(canvas);
+    visibilityCleanup = observeRiveVisibility(canvas, () => riveInstance);
 
     return () => {
       observer?.disconnect();
+      visibilityCleanup?.();
       if (window.cardFireRive?.rive === riveInstance) {
         delete window.cardFireRive;
       }
@@ -635,6 +703,12 @@ function RiveCanvas() {
 
   return <canvas ref={canvasRef} />;
 }
+
+const DEFAULT_VINE_GLOBAL_COLORS = {
+  vineColor: "#496E2F",
+  leafStrokeColor: "#496E2F",
+};
+const LEAF_FILL_COLOR = "#8BAF58";
 
 const DEFAULT_VINE_CONFIG = {
   id: "vine-1",
@@ -678,6 +752,17 @@ const DEFAULT_VINE_CONFIG = {
   color: "#58ad8c",
 };
 
+function normalizeHexColor(value, fallback) {
+  return /^#[0-9a-f]{6}$/i.test(value || "") ? value : fallback;
+}
+
+function normalizeVineColors(colors = {}) {
+  return {
+    vineColor: normalizeHexColor(colors.vineColor, DEFAULT_VINE_GLOBAL_COLORS.vineColor),
+    leafStrokeColor: normalizeHexColor(colors.leafStrokeColor, DEFAULT_VINE_GLOBAL_COLORS.leafStrokeColor),
+  };
+}
+
 function normalizeVineConfig(config, index = 0) {
   return {
     ...DEFAULT_VINE_CONFIG,
@@ -694,6 +779,272 @@ function clampValue(value, min, max) {
 function readNumber(value, fallback) {
   const nextValue = Number.parseFloat(value);
   return Number.isNaN(nextValue) ? fallback : nextValue;
+}
+
+function normalizeSliceConfig(config = BORDER_SLICE_CONFIG) {
+  const sourceWidth = Math.max(1, readNumber(config.sourceWidth, 470));
+  const sourceHeight = Math.max(1, readNumber(config.sourceHeight, 812));
+  const width = Math.max(1, readNumber(config.width, sourceWidth));
+  const height = Math.max(1, readNumber(config.height, sourceHeight));
+  const legacyXGuides = [
+    readNumber(config.sliceLeft, 145),
+    sourceWidth - readNumber(config.sliceRight, 58),
+  ];
+  const legacyYGuides = [
+    readNumber(config.sliceTop, 67),
+    sourceHeight - readNumber(config.sliceBottom, 82),
+  ];
+  const xGuides = normalizeSliceGuides(config.xGuides || legacyXGuides, sourceWidth);
+  const yGuides = normalizeSliceGuides(config.yGuides || legacyYGuides, sourceHeight);
+
+  return {
+    source: config.source || "/borders-top-right.svg",
+    sourceWidth,
+    sourceHeight,
+    width,
+    height,
+    top: readNumber(config.top, 0),
+    left: readNumber(config.left, 0),
+    right: readNumber(config.right, 0),
+    bottom: readNumber(config.bottom, 0),
+    horizontalConstraint: ["left", "right", "center", "stretch"].includes(config.horizontalConstraint)
+      ? config.horizontalConstraint
+      : "right",
+    verticalConstraint: ["top", "bottom", "center", "stretch"].includes(config.verticalConstraint)
+      ? config.verticalConstraint
+      : "top",
+    xGuides,
+    yGuides,
+    columnModes: normalizeSliceModes(config.columnModes, xGuides.length + 1),
+    rowModes: normalizeSliceModes(config.rowModes, yGuides.length + 1),
+    breakpoints: normalizeSliceBreakpoints(config.breakpoints, sourceWidth, sourceHeight, xGuides, yGuides, config.columnModes, config.rowModes),
+    showGuides: Boolean(config.showGuides),
+  };
+}
+
+function normalizeSliceBreakpoint(
+  breakpoint,
+  index,
+  sourceWidth,
+  sourceHeight,
+  fallbackXGuides,
+  fallbackYGuides,
+  fallbackColumnModes,
+  fallbackRowModes,
+) {
+  const maxWidth = Math.round(clampValue(readNumber(breakpoint?.maxWidth, index === 0 ? 700 : 360), 1, 10000));
+  const xGuides = normalizeSliceGuides(breakpoint?.xGuides || fallbackXGuides, sourceWidth);
+  const yGuides = normalizeSliceGuides(breakpoint?.yGuides || fallbackYGuides, sourceHeight);
+
+  return {
+    id: breakpoint?.id || `slice-bp-${maxWidth}-${index + 1}`,
+    label: breakpoint?.label || `<= ${maxWidth}px`,
+    maxWidth,
+    xGuides,
+    yGuides,
+    columnModes: normalizeSliceModes(breakpoint?.columnModes || fallbackColumnModes, xGuides.length + 1),
+    rowModes: normalizeSliceModes(breakpoint?.rowModes || fallbackRowModes, yGuides.length + 1),
+  };
+}
+
+function normalizeSliceBreakpoints(
+  breakpoints,
+  sourceWidth,
+  sourceHeight,
+  fallbackXGuides,
+  fallbackYGuides,
+  fallbackColumnModes,
+  fallbackRowModes,
+) {
+  return (Array.isArray(breakpoints) ? breakpoints : [])
+    .map((breakpoint, index) =>
+      normalizeSliceBreakpoint(
+        breakpoint,
+        index,
+        sourceWidth,
+        sourceHeight,
+        fallbackXGuides,
+        fallbackYGuides,
+        fallbackColumnModes,
+        fallbackRowModes,
+      ),
+    )
+    .sort((a, b) => b.maxWidth - a.maxWidth);
+}
+
+function getSliceVariantForWidth(config, viewportWidth, editBreakpointId = "base") {
+  const normalized = normalizeSliceConfig(config);
+  if (editBreakpointId !== "base") {
+    const selectedBreakpoint = normalized.breakpoints.find((breakpoint) => breakpoint.id === editBreakpointId);
+    if (selectedBreakpoint) {
+      return {
+        ...normalized,
+        xGuides: selectedBreakpoint.xGuides,
+        yGuides: selectedBreakpoint.yGuides,
+        columnModes: selectedBreakpoint.columnModes,
+        rowModes: selectedBreakpoint.rowModes,
+      };
+    }
+  }
+
+  const matchingBreakpoint = normalized.breakpoints
+    .slice()
+    .sort((a, b) => a.maxWidth - b.maxWidth)
+    .find((breakpoint) => viewportWidth <= breakpoint.maxWidth);
+
+  return matchingBreakpoint
+    ? {
+        ...normalized,
+        xGuides: matchingBreakpoint.xGuides,
+        yGuides: matchingBreakpoint.yGuides,
+        columnModes: matchingBreakpoint.columnModes,
+        rowModes: matchingBreakpoint.rowModes,
+      }
+    : normalized;
+}
+
+function updateSliceVariant(config, breakpointId, patch) {
+  const normalized = normalizeSliceConfig(config);
+  if (breakpointId === "base") {
+    return normalizeSliceConfig({ ...normalized, ...patch });
+  }
+
+  return normalizeSliceConfig({
+    ...normalized,
+    breakpoints: normalized.breakpoints.map((breakpoint) =>
+      breakpoint.id === breakpointId ? { ...breakpoint, ...patch } : breakpoint,
+    ),
+  });
+}
+
+function normalizeSliceGuides(guides, size) {
+  return [...new Set((Array.isArray(guides) ? guides : [])
+    .map((guide) => Math.round(clampValue(readNumber(guide, 0), 1, size - 1)))
+    .filter((guide) => guide > 0 && guide < size))]
+    .sort((a, b) => a - b);
+}
+
+function normalizeSliceModes(modes, count) {
+  const allowedModes = new Set(["fixed", "stretch", "repeat"]);
+  return Array.from({ length: count }, (_, index) => {
+    const mode = Array.isArray(modes) ? modes[index] : undefined;
+    return allowedModes.has(mode) ? mode : index === 0 || index === count - 1 ? "fixed" : "stretch";
+  });
+}
+
+function buildSliceRanges(guides, size) {
+  const points = [0, ...guides, size];
+  return points.slice(0, -1).map((start, index) => ({
+    start,
+    size: Math.max(1, points[index + 1] - start),
+  }));
+}
+
+function distributeSliceRanges(sourceRanges, modes, targetSize) {
+  const flexibleModes = new Set(["stretch", "repeat"]);
+  const fixedSize = sourceRanges.reduce(
+    (total, range, index) => total + (flexibleModes.has(modes[index]) ? 0 : range.size),
+    0,
+  );
+  const flexibleRanges = sourceRanges.filter((_, index) => flexibleModes.has(modes[index]));
+  const flexibleSourceTotal = flexibleRanges.reduce((total, range) => total + range.size, 0);
+  const flexibleTargetTotal = Math.max(1, targetSize - fixedSize);
+  let cursor = 0;
+
+  return sourceRanges.map((range, index) => {
+    const mode = modes[index];
+    const size =
+      flexibleModes.has(mode)
+        ? Math.max(1, (range.size / Math.max(1, flexibleSourceTotal || flexibleRanges.length)) * flexibleTargetTotal)
+        : range.size;
+    const destination = { start: cursor, size };
+    cursor += size;
+    return destination;
+  });
+}
+
+function getSlicePositionStyle(config) {
+  const style = {};
+
+  if (config.verticalConstraint === "bottom") {
+    style.bottom = `${config.bottom}px`;
+  } else if (config.verticalConstraint === "center") {
+    style.top = "50%";
+    style.transform = "translateY(-50%)";
+  } else if (config.verticalConstraint === "stretch") {
+    style.top = `${config.top}px`;
+  } else {
+    style.top = `${config.top}px`;
+  }
+
+  if (config.horizontalConstraint === "left") {
+    style.left = `${config.left}px`;
+  } else if (config.horizontalConstraint === "center") {
+    style.left = "50%";
+    style.transform = `${style.transform ? `${style.transform} ` : ""}translateX(-50%)`;
+  } else if (config.horizontalConstraint === "stretch") {
+    style.left = `${config.left}px`;
+  } else {
+    style.right = `${config.right}px`;
+  }
+
+  return style;
+}
+
+function formatScrubNumber(value, step = 1) {
+  const precision = step < 1 ? Math.min(4, Math.max(2, String(step).split(".")[1]?.length || 2)) : 2;
+  const rounded = Number(value.toFixed(precision));
+  return Number.isInteger(rounded) ? String(rounded) : String(rounded);
+}
+
+function defaultBookPanelPosition() {
+  if (typeof window === "undefined") return { x: 16, y: 16 };
+  return {
+    x: Math.max(12, window.innerWidth - 396),
+    y: 16,
+  };
+}
+
+function clampPanelPosition(position) {
+  if (typeof window === "undefined") return position;
+  return {
+    x: clampValue(position.x, 8, Math.max(8, window.innerWidth - 80)),
+    y: clampValue(position.y, 8, Math.max(8, window.innerHeight - 72)),
+  };
+}
+
+function LenisSmoothScroll() {
+  const frameRef = useRef(0);
+
+  useEffect(() => {
+    if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) {
+      return undefined;
+    }
+
+    const lenis = new Lenis({
+      lerp: 0.085,
+      smoothWheel: true,
+      syncTouch: true,
+      wheelMultiplier: 1,
+      touchMultiplier: 1,
+    });
+
+    const raf = (time) => {
+      lenis.raf(time);
+      frameRef.current = requestAnimationFrame(raf);
+    };
+    frameRef.current = requestAnimationFrame(raf);
+
+    return () => {
+      if (frameRef.current) {
+        cancelAnimationFrame(frameRef.current);
+        frameRef.current = 0;
+      }
+      lenis.destroy();
+    };
+  }, []);
+
+  return null;
 }
 
 function seededNoise(seed, index) {
@@ -850,19 +1201,61 @@ function buildVineFlowers(points, config) {
   });
 }
 
-function ProceduralVines({ configs }) {
+function areRenderedVinesSame(previousVines, nextVines) {
+  if (previousVines.length !== nextVines.length) return false;
+  return nextVines.every((vine, index) => previousVines[index] === vine);
+}
+
+function ProceduralVines({ configs, colors = DEFAULT_VINE_GLOBAL_COLORS }) {
   const containerRef = useRef(null);
+  const vineColors = normalizeVineColors(colors);
   const pageVisibleRef = useRef(true);
   const pointerRef = useRef({ active: false, x: 0, y: 0 });
   const simulationRef = useRef(new Map());
+  const renderedRef = useRef([]);
   const [renderedVines, setRenderedVines] = useState([]);
 
   useEffect(() => {
     let frameId;
+    let idleTimeoutId;
     let lastTime = performance.now();
+    let wasPageVisible = document.visibilityState !== "hidden";
+
+    const scheduleUpdate = (delay = 0) => {
+      if (delay > 0) {
+        idleTimeoutId = window.setTimeout(() => {
+          frameId = requestAnimationFrame(update);
+        }, delay);
+        return;
+      }
+
+      frameId = requestAnimationFrame(update);
+    };
+
+    const resetVineMotion = () => {
+      pointerRef.current.active = false;
+      simulationRef.current.forEach((simulation) => {
+        if (!Array.isArray(simulation.particles)) return;
+        simulation.particles = simulation.particles.map((particle) => ({
+          ...particle,
+          px: particle.x,
+          py: particle.y,
+        }));
+        simulation.settleFrames = 0;
+        simulation.asleep = false;
+      });
+    };
 
     const updatePageVisibility = () => {
-      pageVisibleRef.current = document.visibilityState !== "hidden";
+      const isPageVisible = document.visibilityState !== "hidden";
+      pageVisibleRef.current = isPageVisible;
+
+      if (isPageVisible && !wasPageVisible) {
+        lastTime = performance.now();
+        resetVineMotion();
+      }
+
+      wasPageVisible = isPageVisible;
     };
 
     updatePageVisibility();
@@ -889,20 +1282,26 @@ function ProceduralVines({ configs }) {
     const update = (time) => {
       const container = containerRef.current;
       if (!container) {
-        frameId = requestAnimationFrame(update);
+        scheduleUpdate(VINE_IDLE_FRAME_DELAY);
         return;
       }
 
       if (!pageVisibleRef.current) {
         lastTime = time;
-        frameId = requestAnimationFrame(update);
+        scheduleUpdate(VINE_IDLE_FRAME_DELAY);
         return;
+      }
+
+      const rawDelta = time - lastTime;
+      if (rawDelta > 250) {
+        lastTime = time;
+        resetVineMotion();
       }
 
       const activeConfigs = configs.filter(isVineTriggerActive);
       if (activeConfigs.length === 0) {
         lastTime = time;
-        frameId = requestAnimationFrame(update);
+        scheduleUpdate(VINE_IDLE_FRAME_DELAY);
         return;
       }
 
@@ -944,7 +1343,7 @@ function ProceduralVines({ configs }) {
             ? existing.particles
             : createVineParticles(config, start, end);
 
-        const delta = clampValue((time - lastTime) / 16.67, 0.5, 2);
+        const delta = (time - lastTime) / 16.67;
         const segmentLength =
           Math.hypot(end.x - start.x, end.y - start.y) / Math.max(1, particles.length - 1);
         const gravity = config.gravity * 0.26 * delta;
@@ -1023,7 +1422,7 @@ function ProceduralVines({ configs }) {
           end,
           signature,
           settleFrames,
-          asleep: settleFrames > 165,
+          asleep: settleFrames > VINE_SLEEP_AFTER_FRAMES,
           rendered,
         });
 
@@ -1031,13 +1430,22 @@ function ProceduralVines({ configs }) {
       });
 
       lastTime = time;
-      setRenderedVines(nextRendered);
-      frameId = requestAnimationFrame(update);
+      if (!areRenderedVinesSame(renderedRef.current, nextRendered)) {
+        renderedRef.current = nextRendered;
+        setRenderedVines(nextRendered);
+      }
+
+      const allActiveVinesSleeping = activeConfigs.every((config) => {
+        const simulation = simulationRef.current.get(config.id);
+        return simulation?.asleep && Math.abs(config.wind) < 0.001;
+      });
+      scheduleUpdate(allActiveVinesSleeping && !pointerRef.current.active ? VINE_IDLE_FRAME_DELAY : 0);
     };
 
-    frameId = requestAnimationFrame(update);
+    scheduleUpdate();
     return () => {
       cancelAnimationFrame(frameId);
+      window.clearTimeout(idleTimeoutId);
       document.removeEventListener("visibilitychange", updatePageVisibility);
       window.removeEventListener("pointermove", updatePointer);
       window.removeEventListener("pointerleave", clearPointer);
@@ -1051,7 +1459,7 @@ function ProceduralVines({ configs }) {
           <path
             className="vine-stem"
             d={vine.path}
-            stroke={vine.color}
+            stroke={vineColors.vineColor}
             strokeWidth={vine.thickness}
           />
           {vine.leaves.map((leaf) => (
@@ -1059,7 +1467,9 @@ function ProceduralVines({ configs }) {
               key={leaf.id}
               className="vine-leaf"
               d={`M ${-leaf.attachOffset} 0 C ${leaf.size * 0.32 - leaf.attachOffset} ${-leaf.size * 0.5}, ${leaf.size * 0.88 - leaf.attachOffset} ${-leaf.size * 0.34}, ${leaf.size - leaf.attachOffset} 0 C ${leaf.size * 0.82 - leaf.attachOffset} ${leaf.size * 0.34}, ${leaf.size * 0.32 - leaf.attachOffset} ${leaf.size * 0.5}, ${-leaf.attachOffset} 0 Z`}
-              fill={vine.color}
+              fill={LEAF_FILL_COLOR}
+              stroke={vineColors.leafStrokeColor}
+              strokeWidth={2}
               transform={`translate(${leaf.x.toFixed(2)} ${leaf.y.toFixed(2)}) rotate(${leaf.angle.toFixed(2)})`}
             />
           ))}
@@ -1067,7 +1477,7 @@ function ProceduralVines({ configs }) {
             <image
               key={flower.id}
               className="vine-flower"
-              href="/flower.svg"
+              href="/document.svg"
               width={flower.size}
               height={flower.size * (21 / 23)}
               x={-flower.size / 2}
@@ -1097,10 +1507,11 @@ function VineNumberField({ label, value, min, max, step = 0.01, onChange }) {
   );
 }
 
-function VineDevPanel({ configs, setConfigs }) {
+function VineDevPanel({ configs, setConfigs, colors, setColors }) {
   const [hidden, setHidden] = useState(true);
   const [selectedId, setSelectedId] = useState(configs[0]?.id ?? "");
   const [message, setMessage] = useState("");
+  const vineColors = normalizeVineColors(colors);
   const selectedConfig = configs.find((config) => config.id === selectedId) ?? configs[0];
 
   const updateSelected = (patch) => {
@@ -1109,6 +1520,10 @@ function VineDevPanel({ configs, setConfigs }) {
         config.id === selectedConfig.id ? { ...config, ...patch } : config,
       ),
     );
+  };
+
+  const updateGlobalColors = (patch) => {
+    setColors((currentColors) => normalizeVineColors({ ...currentColors, ...patch }));
   };
 
   const duplicateSelected = () => {
@@ -1148,7 +1563,7 @@ function VineDevPanel({ configs, setConfigs }) {
         headers: {
           "content-type": "application/json",
         },
-        body: JSON.stringify({ configs }),
+        body: JSON.stringify({ configs, colors: vineColors }),
       });
       const result = await response.json();
       if (!response.ok || !result.ok) {
@@ -1169,7 +1584,7 @@ function VineDevPanel({ configs, setConfigs }) {
   }
 
   return (
-    <aside className="vine-dev-panel" aria-label="Procedural vine editor">
+    <aside className="vine-dev-panel" aria-label="Procedural vine editor" data-lenis-prevent>
       <div className="vine-dev-header">
         <div>
           <strong>Vines</strong>
@@ -1178,6 +1593,26 @@ function VineDevPanel({ configs, setConfigs }) {
         <button type="button" onClick={() => setHidden(true)}>
           Hide
         </button>
+      </div>
+
+      <div className="vine-dev-group">
+        <span>Global colors</span>
+        <div className="vine-dev-row">
+          <label>Vines</label>
+          <input
+            type="color"
+            value={vineColors.vineColor}
+            onChange={(event) => updateGlobalColors({ vineColor: event.target.value })}
+          />
+        </div>
+        <div className="vine-dev-row">
+          <label>Leaf stroke</label>
+          <input
+            type="color"
+            value={vineColors.leafStrokeColor}
+            onChange={(event) => updateGlobalColors({ leafStrokeColor: event.target.value })}
+          />
+        </div>
       </div>
 
       <div className="vine-dev-row">
@@ -1286,10 +1721,7 @@ function VineDevPanel({ configs, setConfigs }) {
         <VineNumberField label="Leaf angle" value={selectedConfig.leafAngle} min={0} max={180} step={1} onChange={(leafAngle) => updateSelected({ leafAngle })} />
         <VineNumberField label="Leaf attach" value={selectedConfig.leafAttach} min={-1} max={1} onChange={(leafAttach) => updateSelected({ leafAttach })} />
         <VineNumberField label="Seed" value={selectedConfig.seed} min={0} max={100000} step={1} onChange={(seed) => updateSelected({ seed })} />
-        <div className="vine-dev-row">
-          <label>Color</label>
-          <input type="color" value={selectedConfig.color} onChange={(event) => updateSelected({ color: event.target.value })} />
-        </div>
+
       </div>
 
       <div className="vine-dev-group">
@@ -1451,6 +1883,227 @@ function padBookPages(pages) {
       ];
 }
 
+function SlicePiece({ source, sourceWidth, sourceHeight, sx, sy, sw, sh, x, y, width, height, modeX, modeY }) {
+  if (sw <= 0 || sh <= 0 || width <= 0 || height <= 0) return null;
+  const patternId = `slice-pattern-${Math.round(sx)}-${Math.round(sy)}-${Math.round(sw)}-${Math.round(sh)}-${Math.round(width)}-${Math.round(height)}-${modeX}-${modeY}`;
+  const tileWidth = modeX === "repeat" ? sw : width;
+  const tileHeight = modeY === "repeat" ? sh : height;
+
+  if (modeX === "repeat" || modeY === "repeat") {
+    return (
+      <g>
+        <defs>
+          <pattern
+            id={patternId}
+            patternUnits="userSpaceOnUse"
+            x={x}
+            y={y}
+            width={tileWidth}
+            height={tileHeight}
+          >
+            <svg
+              x="0"
+              y="0"
+              width={tileWidth}
+              height={tileHeight}
+              viewBox={`0 0 ${sw} ${sh}`}
+              preserveAspectRatio="none"
+              overflow="hidden"
+            >
+              <image
+                href={source}
+                x={-sx}
+                y={-sy}
+                width={sourceWidth}
+                height={sourceHeight}
+                preserveAspectRatio="none"
+              />
+            </svg>
+          </pattern>
+        </defs>
+        <rect x={x} y={y} width={width} height={height} fill={`url(#${patternId})`} />
+      </g>
+    );
+  }
+
+  return (
+    <svg
+      x={x}
+      y={y}
+      width={width}
+      height={height}
+      viewBox={`0 0 ${sw} ${sh}`}
+      preserveAspectRatio="none"
+      overflow="hidden"
+    >
+      <image
+        href={source}
+        x={-sx}
+        y={-sy}
+        width={sourceWidth}
+        height={sourceHeight}
+        preserveAspectRatio="none"
+      />
+    </svg>
+  );
+}
+
+function SlicedBorderDecoration({ config, setConfig, guidesVisible, editBreakpointId = "base" }) {
+  const svgRef = useRef(null);
+  const [viewportWidth, setViewportWidth] = useState(() => (typeof window === "undefined" ? 0 : window.innerWidth));
+  const normalized = getSliceVariantForWidth(config, viewportWidth, guidesVisible ? editBreakpointId : "base");
+  const [parentSize, setParentSize] = useState({ width: normalized.width, height: normalized.height });
+  const renderWidth =
+    normalized.horizontalConstraint === "stretch"
+      ? Math.max(1, parentSize.width - normalized.left - normalized.right)
+      : normalized.width;
+  const renderHeight =
+    normalized.verticalConstraint === "stretch"
+      ? Math.max(1, parentSize.height - normalized.top - normalized.bottom)
+      : normalized.height;
+  const sourceColumnRanges = buildSliceRanges(normalized.xGuides, normalized.sourceWidth);
+  const sourceRowRanges = buildSliceRanges(normalized.yGuides, normalized.sourceHeight);
+  const destinationColumnRanges = distributeSliceRanges(sourceColumnRanges, normalized.columnModes, renderWidth);
+  const destinationRowRanges = distributeSliceRanges(sourceRowRanges, normalized.rowModes, renderHeight);
+
+  useEffect(() => {
+    if (typeof window === "undefined") return undefined;
+
+    const updateViewportWidth = () => {
+      setViewportWidth(window.innerWidth);
+    };
+
+    window.addEventListener("resize", updateViewportWidth);
+    updateViewportWidth();
+
+    return () => window.removeEventListener("resize", updateViewportWidth);
+  }, []);
+
+  useEffect(() => {
+    const element = svgRef.current;
+    const parent = element?.parentElement;
+    if (!parent || typeof ResizeObserver === "undefined") return undefined;
+
+    const updateParentSize = () => {
+      const rect = parent.getBoundingClientRect();
+      setParentSize({ width: rect.width, height: rect.height });
+    };
+    const observer = new ResizeObserver(updateParentSize);
+    observer.observe(parent);
+    updateParentSize();
+
+    return () => observer.disconnect();
+  }, []);
+  const updateGuide = (axis, guideIndex, event) => {
+    const svg = svgRef.current;
+    if (!svg) return;
+
+    const point = svg.createSVGPoint();
+    point.x = event.clientX;
+    point.y = event.clientY;
+    const localPoint = point.matrixTransform(svg.getScreenCTM().inverse());
+    const nextConfig = { ...normalized };
+
+    if (axis === "x") {
+      nextConfig.xGuides = normalized.xGuides.map((guide, index) =>
+        index === guideIndex ? clampValue((localPoint.x / renderWidth) * normalized.sourceWidth, 1, normalized.sourceWidth - 1) : guide,
+      );
+    } else {
+      nextConfig.yGuides = normalized.yGuides.map((guide, index) =>
+        index === guideIndex ? clampValue((localPoint.y / renderHeight) * normalized.sourceHeight, 1, normalized.sourceHeight - 1) : guide,
+      );
+    }
+
+    setConfig((currentConfig) => updateSliceVariant(currentConfig, editBreakpointId, nextConfig));
+  };
+  const startGuideDrag = (axis, guideIndex, event) => {
+    event.preventDefault();
+    event.stopPropagation();
+
+    const onPointerMove = (moveEvent) => {
+      moveEvent.preventDefault();
+      updateGuide(axis, guideIndex, moveEvent);
+    };
+    const onPointerUp = () => {
+      document.removeEventListener("pointermove", onPointerMove, true);
+      document.removeEventListener("pointerup", onPointerUp, true);
+      document.documentElement.classList.remove("slice-guide-dragging");
+    };
+
+    document.documentElement.classList.add("slice-guide-dragging");
+    updateGuide(axis, guideIndex, event);
+    document.addEventListener("pointermove", onPointerMove, true);
+    document.addEventListener("pointerup", onPointerUp, true);
+  };
+
+  return (
+    <svg
+      ref={svgRef}
+      className={`section-2-decoration section-2-border-top-right sliced-border-decoration${
+        guidesVisible ? " is-editing" : ""
+      }`}
+      width={renderWidth}
+      height={renderHeight}
+      viewBox={`0 0 ${renderWidth} ${renderHeight}`}
+      style={{
+        ...getSlicePositionStyle(normalized),
+      }}
+      aria-hidden="true"
+    >
+      {sourceRowRanges.flatMap((sourceRow, rowIndex) =>
+        sourceColumnRanges.map((sourceColumn, columnIndex) => (
+          <SlicePiece
+            key={`${rowIndex}-${columnIndex}`}
+            source={normalized.source}
+            sourceWidth={normalized.sourceWidth}
+            sourceHeight={normalized.sourceHeight}
+            sx={sourceColumn.start}
+            sy={sourceRow.start}
+            sw={sourceColumn.size}
+            sh={sourceRow.size}
+            x={destinationColumnRanges[columnIndex].start}
+            y={destinationRowRanges[rowIndex].start}
+            width={destinationColumnRanges[columnIndex].size}
+            height={destinationRowRanges[rowIndex].size}
+            modeX={normalized.columnModes[columnIndex]}
+            modeY={normalized.rowModes[rowIndex]}
+          />
+        )),
+      )}
+      {guidesVisible ? (
+        <g className="sliced-border-guides" vectorEffect="non-scaling-stroke">
+          {normalized.xGuides.map((guide, index) => (
+            <React.Fragment key={`x-${index}`}>
+              <line className="slice-guide-line" x1={(guide / normalized.sourceWidth) * renderWidth} y1="0" x2={(guide / normalized.sourceWidth) * renderWidth} y2={renderHeight} />
+              <line
+                className="slice-guide-hit slice-guide-hit-x"
+                x1={(guide / normalized.sourceWidth) * renderWidth}
+                y1="0"
+                x2={(guide / normalized.sourceWidth) * renderWidth}
+                y2={renderHeight}
+                onPointerDown={(event) => startGuideDrag("x", index, event)}
+              />
+            </React.Fragment>
+          ))}
+          {normalized.yGuides.map((guide, index) => (
+            <React.Fragment key={`y-${index}`}>
+              <line className="slice-guide-line" x1="0" y1={(guide / normalized.sourceHeight) * renderHeight} x2={renderWidth} y2={(guide / normalized.sourceHeight) * renderHeight} />
+              <line
+                className="slice-guide-hit slice-guide-hit-y"
+                x1="0"
+                y1={(guide / normalized.sourceHeight) * renderHeight}
+                x2={renderWidth}
+                y2={(guide / normalized.sourceHeight) * renderHeight}
+                onPointerDown={(event) => startGuideDrag("y", index, event)}
+              />
+            </React.Fragment>
+          ))}
+        </g>
+      ) : null}
+    </svg>
+  );
+}
+
 function FlipBook({ config }) {
   const normalized = useMemo(() => normalizeBookConfig(config), [config]);
   const pages = useMemo(() => padBookPages(normalized.pages), [normalized.pages]);
@@ -1458,8 +2111,11 @@ function FlipBook({ config }) {
     () =>
       Array.from({ length: Math.ceil(pages.length / 2) }, (_, index) => ({
         id: `sheet-${pages[index * 2]?.id || index}`,
+        index,
         front: pages[index * 2],
+        frontPageNumber: index * 2 + 1,
         back: pages[index * 2 + 1],
+        backPageNumber: index * 2 + 2,
       })),
     [pages],
   );
@@ -1522,6 +2178,7 @@ function FlipBook({ config }) {
   const bookStyle = {
     "--book-page-width": `${normalized.pageWidth}px`,
     "--book-page-height": `${pageHeight}px`,
+    "--book-page-ratio": normalized.pageRatio,
     "--book-scale": normalized.bookScale,
     "--book-perspective": `${normalized.perspective}px`,
     "--book-tilt-x": `${normalized.tiltX}deg`,
@@ -1534,145 +2191,245 @@ function FlipBook({ config }) {
 
   return (
     <div className="book-shell" style={bookStyle}>
-      <div className="book-stage" aria-label="Flip book">
-        {sheets.map((sheet, index) => {
-          const flipped = index < currentSpreadIndex;
-          const activeForward = index === currentSpreadIndex;
-          const activeBackward = index === currentSpreadIndex - 1;
-          const interactive = !turning && (activeForward || activeBackward);
-          const zIndex = flipped ? index + 1 : sheets.length - index + sheets.length;
-          const direction = activeForward ? "forward" : "backward";
+      <div className="book-composition">
+        <div className="book-decoration-layer" aria-hidden="true">
+          <img
+            className="book-gold-corner book-gold-corner-top-left"
+            src="/gold-1.svg"
+            alt=""
+          />
+          <img
+            className="book-gold-corner book-gold-corner-top-right"
+            src="/gold-1.svg"
+            alt=""
+          />
+          <img
+            className="book-gold-corner book-gold-corner-bottom-left"
+            src="/gold-2.svg"
+            alt=""
+          />
+          <img
+            className="book-gold-corner book-gold-corner-bottom-right"
+            src="/gold-2.svg"
+            alt=""
+          />
+          <div className="book-stage-backplate" />
+          <div className="decoration-book decoration-book-left" />
+          <div className="decoration-book decoration-book-top" />
+          <div className="decoration-book decoration-book-right" />
+          <div className="decoration-book decoration-book-bottom" />
+          <div className="decoration-book decoration-book-bottom-2" />
+          <div className="decoration-book decoration-book-bottom-3" />
+        </div>
+        <div className="book-stage" aria-label="Flip book">
+          <div className="book-stage-group book-stage-group-left" aria-hidden="true">
+            <div className="book-skill-layout">
+              <div className="book-skill-art book-skill-art-chapter">
+                <img src="/book-skill-chapter.svg" alt="" />
+              </div>
+              <div className="book-skill-art book-skill-art-list">
+                <img src="/book-skill-list.svg" alt="" />
+              </div>
+              <div className="book-skill-art book-skill-art-imagery">
+                <img src="/book-skill-imagery.svg" alt="" />
+              </div>
+            </div>
+          </div>
+          <div className="book-stage-group book-stage-group-right" aria-hidden="true" />
+          {sheets.map((sheet, index) => {
+            const flipped = index < currentSpreadIndex;
+            const activeForward = index === currentSpreadIndex;
+            const activeBackward = index === currentSpreadIndex - 1;
+            const interactive = !turning && (activeForward || activeBackward);
+            const zIndex = flipped ? index + 1 : sheets.length - index + sheets.length;
+            const direction = activeForward ? "forward" : "backward";
 
-          return (
-            <button
-              key={sheet.id}
-              className={[
-                "book-sheet",
-                flipped ? "is-flipped" : "",
-                activeForward ? "is-active-forward" : "",
-                activeBackward ? "is-active-backward" : "",
-                animatingSheetIndex === index ? "is-animating" : "",
-              ]
-                .filter(Boolean)
-                .join(" ")}
-              type="button"
-              disabled={!interactive}
-              style={{ zIndex }}
-              onClick={() => turnPage(direction)}
-              aria-label={activeForward ? "Flip page forward" : "Flip page backward"}
-            >
-              <BookFace className="book-face book-face-front" page={sheet.front} />
-              <BookFace className="book-face book-face-back" page={sheet.back} />
-            </button>
-          );
-        })}
+            return (
+              <button
+                key={sheet.id}
+                className={[
+                  "book-sheet",
+                  flipped ? "is-flipped" : "",
+                  activeForward ? "is-active-forward" : "",
+                  activeBackward ? "is-active-backward" : "",
+                  animatingSheetIndex === index ? "is-animating" : "",
+                ]
+                  .filter(Boolean)
+                  .join(" ")}
+                type="button"
+                disabled={!interactive}
+                style={{ zIndex }}
+                onClick={interactive ? () => turnPage(direction) : undefined}
+                aria-label={activeForward ? "Flip page forward" : "Flip page backward"}
+              >
+                <BookFace
+                  className="book-face book-face-front"
+                  page={sheet.front}
+                  pageNumber={sheet.frontPageNumber}
+                  side="front"
+                />
+                <BookFace
+                  className="book-face book-face-back"
+                  page={sheet.back}
+                  pageNumber={sheet.backPageNumber}
+                  side="back"
+                />
+              </button>
+            );
+          })}
+        </div>
       </div>
     </div>
   );
 }
 
-function BookFace({ className, page }) {
+function BookFace({ className, page, pageNumber, side }) {
   const contentType = page?.contentType || "image";
   const hasImage = contentType === "image" && Boolean(page?.imageUrl);
-  const hasRive = contentType === "rive" && Boolean(page?.riveUrl);
+  const showVectorBenderUi = pageNumber === 1 && side === "front";
+  const showPageSaverFront = pageNumber === 3 && side === "front";
+  const showPageSaverBack = pageNumber === 4 && side === "back";
+  const showPageSaver = showPageSaverFront || showPageSaverBack;
+  const handleRockMetafyEnter = showVectorBenderUi ? () => setRockMetafyHoverState(true) : undefined;
+  const handleRockMetafyLeave = showVectorBenderUi ? () => setRockMetafyHoverState(false) : undefined;
+
   return (
-    <span
+    <div
       className={[
         className,
+        "book-page",
+        `book-page-${pageNumber}`,
+        `book-page-${side}`,
+        `book-page-${side}-${pageNumber}`,
         hasImage ? "has-image" : "",
-        hasRive ? "has-rive" : "",
       ]
         .filter(Boolean)
         .join(" ")}
       style={{
         backgroundImage: hasImage ? `url("${page.imageUrl}")` : undefined,
-        backgroundPosition: page?.backgroundPosition || "center center",
-        backgroundColor: page?.backgroundColor || "#ffffff",
-        "--book-rive-width": `${page?.riveWidth ?? 100}%`,
-        "--book-rive-height": `${page?.riveHeight ?? 100}%`,
-        "--book-rive-x": `${page?.riveX ?? 0}%`,
-        "--book-rive-y": `${page?.riveY ?? 0}%`,
       }}
       aria-label={page?.alt || page?.label}
+      onPointerEnter={handleRockMetafyEnter}
+      onPointerLeave={handleRockMetafyLeave}
+      onFocus={handleRockMetafyEnter}
+      onBlur={handleRockMetafyLeave}
     >
-      {hasRive ? <BookRiveCanvas key={`${page.riveUrl}-${page.riveVersion}`} page={page} /> : null}
-      {!hasImage && !hasRive ? <span className="book-page-label">{page?.label}</span> : null}
-    </span>
+      {showVectorBenderUi ? <VectorBenderPageUi /> : null}
+      {showPageSaver ? <PageSaverDecoration side={showPageSaverBack ? "back" : "front"} /> : null}
+      {!showVectorBenderUi && !hasImage ? <div className="book-page-label">{page?.label}</div> : null}
+    </div>
   );
 }
 
-function BookRiveCanvas({ page }) {
+function PageSaverDecoration({ side = "front" }) {
+  return (
+    <div className={`book-page-saver book-page-saver-${side}`} aria-hidden="true">
+      <img src="/page-saver.svg" alt="" />
+    </div>
+  );
+}
+
+function VectorBenderPageUi() {
+  const illustrationRows = Array.from({ length: 7 }, (_, index) => index);
+
+  return (
+    <div className="vector-bender-page-ui" aria-label="VectorBender static page UI">
+      <div className="vector-bender-meta-row vector-bender-meta-row-top">
+        <span>Hover over to the illustrations</span>
+        <span className="vector-bender-dots" aria-hidden="true" />
+        <span>999</span>
+      </div>
+      <div className="vector-bender-illustration-panel illustration-panel" aria-hidden="true">
+        <div className="carousel-track vector-bender-carousel-track">
+          {illustrationRows.map((row) => (
+            <p className="vector-bender-word-row" key={row} style={{ "--row-index": row }}>
+              ILLUSTRATIONS
+            </p>
+          ))}
+        </div>
+        <RockMetafyRive />
+      </div>
+      <div className="vector-bender-meta-row">
+        <span>Illustration made by</span>
+        <span className="vector-bender-dots" aria-hidden="true" />
+        <span className="vector-bender-link">Metafy</span>
+      </div>
+      <div className="vector-bender-meta-row">
+        <span>Animation made by</span>
+        <span className="vector-bender-dots" aria-hidden="true" />
+        <span className="vector-bender-link">Me of course</span>
+      </div>
+    </div>
+  );
+}
+
+function RockMetafyRive() {
+  const wrapperRef = useRef(null);
   const canvasRef = useRef(null);
 
   useEffect(() => {
     const canvas = canvasRef.current;
-    if (!canvas || !page?.riveUrl) return undefined;
+    if (!canvas) return undefined;
 
-    let riveInstance = null;
-    let cancelled = false;
-    const riveSrc = `${import.meta.env.BASE_URL}${page.riveUrl.replace(/^\//, "")}${
-      page.riveVersion ? `?v=${encodeURIComponent(page.riveVersion)}` : ""
-    }`;
-    const resize = () => {
-      riveInstance?.resizeDrawingSurfaceToCanvas();
+    let riveInstance;
+    let observer;
+    let visibilityCleanup;
+    const riveSrc = `${import.meta.env.BASE_URL}rock-metafy.riv`;
+    const visibilityTarget = wrapperRef.current || canvas;
+
+    const sizeCanvas = () => {
+      riveInstance?.resizeDrawingSurfaceToCanvas(getCanvasRenderRatio());
     };
 
+    sizeCanvas();
     riveInstance = new Rive({
       src: riveSrc,
       canvas,
+      artboard: "Rock-2",
+      stateMachines: "Interaction",
       autoplay: true,
       autoBind: true,
-      artboard: page.riveArtboard || undefined,
-      stateMachines: page.riveStateMachine || undefined,
-      shouldDisableRiveListeners: false,
-      dispatchPointerExit: true,
-      automaticallyHandleEvents: true,
+      shouldDisableRiveListeners: true,
       layout: new Layout({
-        fit: BOOK_RIVE_FIT_MAP[page.riveFit] ?? Fit.Contain,
-        alignment: BOOK_RIVE_ALIGNMENT_MAP[page.riveAlignment] ?? Alignment.Center,
+        fit: Fit.Contain,
+        alignment: Alignment.Center,
       }),
       onLoad: () => {
-        if (!cancelled) resize();
+        sizeCanvas();
+        riveInstance.resizeDrawingSurfaceToCanvas(getCanvasRenderRatio());
+        setRivePlayback(riveInstance, isElementVisibleInViewport(visibilityTarget) && !document.hidden);
+
+        const controller = createRiveController(riveInstance);
+        if (riveInstance.viewModelCount > 0) {
+          controller.bindViewModel("ViewModel1");
+          controller.setProperty("booleanProperty", window.rockMetafyHoverState ?? false);
+        }
+        window.rockMetafyRive = controller;
+        window.dispatchEvent(new CustomEvent("rock-metafy-rive-ready"));
+      },
+      onLoadError: (error) => {
+        console.error("Failed to load rock-metafy.riv", error);
       },
     });
 
-    window.addEventListener("resize", resize);
+    observer = new ResizeObserver(sizeCanvas);
+    observer.observe(canvas);
+    visibilityCleanup = observeRiveVisibility(visibilityTarget, () => riveInstance);
+
     return () => {
-      cancelled = true;
-      window.removeEventListener("resize", resize);
+      observer?.disconnect();
+      visibilityCleanup?.();
+      if (window.rockMetafyRive?.rive === riveInstance) {
+        delete window.rockMetafyRive;
+      }
       riveInstance?.cleanup();
     };
-  }, [
-    page?.riveAlignment,
-    page?.riveArtboard,
-    page?.riveFit,
-    page?.riveVersion,
-    page?.riveStateMachine,
-    page?.riveUrl,
-  ]);
-
-  const stopBookFlip = (event) => {
-    if (page?.riveInteractive !== false) {
-      event.stopPropagation();
-    }
-  };
+  }, []);
 
   return (
-    <span
-      className="book-rive-wrap"
-      aria-hidden="true"
-      data-interactive={page?.riveInteractive !== false ? "true" : "false"}
-      onClick={stopBookFlip}
-      onDoubleClick={stopBookFlip}
-      onMouseDown={stopBookFlip}
-      onMouseUp={stopBookFlip}
-      onMouseMove={stopBookFlip}
-      onPointerDown={stopBookFlip}
-      onPointerUp={stopBookFlip}
-      onPointerMove={stopBookFlip}
-    >
-      <canvas ref={canvasRef} className="book-rive-canvas" />
-    </span>
+    <div ref={wrapperRef} className="vector-bender-rive-wrap">
+      <canvas ref={canvasRef} className="vector-bender-rive-canvas" />
+    </div>
   );
 }
 
@@ -1762,16 +2519,92 @@ function arrayBufferToBase64(buffer) {
 }
 
 function BookNumberField({ label, value, min, max, step = 1, onChange }) {
+  const [draftValue, setDraftValue] = useState(String(value));
+  const skipBlurCommitRef = useRef(false);
+
+  useEffect(() => {
+    setDraftValue(String(value));
+  }, [value]);
+
+  const commitValue = (nextValue) => {
+    const numericValue = readNumber(nextValue, value);
+    const clampedValue = clampValue(numericValue, min ?? -Infinity, max ?? Infinity);
+    setDraftValue(formatScrubNumber(clampedValue, step));
+    onChange(clampedValue);
+  };
+
+  const startScrub = (event) => {
+    if (event.button !== 0) return;
+
+    const input = event.currentTarget;
+    const startValue = readNumber(draftValue, value);
+    const startX = event.clientX;
+    const startY = event.clientY;
+    let scrubbing = false;
+
+    const onPointerMove = (moveEvent) => {
+      const dx = moveEvent.clientX - startX;
+      const dy = startY - moveEvent.clientY;
+      const distance = dx + dy;
+
+      if (!scrubbing && Math.abs(distance) < 3) return;
+      scrubbing = true;
+      moveEvent.preventDefault();
+      document.documentElement.classList.add("book-dev-scrubbing");
+
+      const multiplier = moveEvent.shiftKey ? 5 : moveEvent.altKey ? 0.1 : 1;
+      const delta = distance * step * 0.25 * multiplier;
+      const nextValue = clampValue(startValue + delta, min ?? -Infinity, max ?? Infinity);
+      const formatted = formatScrubNumber(nextValue, step);
+      setDraftValue(formatted);
+      onChange(nextValue);
+    };
+
+    const onPointerUp = (upEvent) => {
+      document.removeEventListener("pointermove", onPointerMove, true);
+      document.removeEventListener("pointerup", onPointerUp, true);
+      document.documentElement.classList.remove("book-dev-scrubbing");
+      if (scrubbing) {
+        upEvent.preventDefault();
+        input.blur();
+      }
+    };
+
+    document.addEventListener("pointermove", onPointerMove, true);
+    document.addEventListener("pointerup", onPointerUp, true);
+  };
+
   return (
     <div className="book-dev-row">
       <label>{label}</label>
       <input
-        type="number"
+        className="book-dev-scrub-input"
+        type="text"
         min={min}
         max={max}
         step={step}
-        value={value}
-        onChange={(event) => onChange(readNumber(event.target.value, value))}
+        inputMode="decimal"
+        value={draftValue}
+        onPointerDown={startScrub}
+        onChange={(event) => setDraftValue(event.target.value)}
+        onBlur={() => {
+          if (skipBlurCommitRef.current) {
+            skipBlurCommitRef.current = false;
+            return;
+          }
+          commitValue(draftValue);
+        }}
+        onKeyDown={(event) => {
+          if (event.key === "Enter") {
+            commitValue(draftValue);
+            event.currentTarget.blur();
+          }
+          if (event.key === "Escape") {
+            skipBlurCommitRef.current = true;
+            setDraftValue(String(value));
+            event.currentTarget.blur();
+          }
+        }}
       />
     </div>
   );
@@ -1799,12 +2632,409 @@ function BookColorField({ label, value, onChange }) {
   );
 }
 
+function SliceModeField({ label, value, onChange }) {
+  return (
+    <div className="slice-dev-mode-row">
+      <span>{label}</span>
+      <select value={value} onChange={(event) => onChange(event.target.value)}>
+        <option value="fixed">Fixed</option>
+        <option value="stretch">Stretch</option>
+        <option value="repeat">Repeat</option>
+      </select>
+    </div>
+  );
+}
+
+function SliceDevPanel({ config, setConfig, guidesVisible, setGuidesVisible, editBreakpointId, setEditBreakpointId }) {
+  const [hidden, setHidden] = useState(true);
+  const [message, setMessage] = useState("");
+  const [panelPosition, setPanelPosition] = useState(() => {
+    try {
+      const saved = window.localStorage.getItem("slice-dev-panel-position");
+      return saved ? clampPanelPosition(JSON.parse(saved)) : { x: 16, y: 16 };
+    } catch {
+      return { x: 16, y: 16 };
+    }
+  });
+  const normalized = normalizeSliceConfig(config);
+  const activeSliceConfig = getSliceVariantForWidth(config, Number.POSITIVE_INFINITY, editBreakpointId);
+  const activeBreakpoint = normalized.breakpoints.find((breakpoint) => breakpoint.id === editBreakpointId);
+
+  useEffect(() => {
+    setGuidesVisible(normalized.showGuides);
+  }, [normalized.showGuides, setGuidesVisible]);
+
+  useEffect(() => {
+    if (editBreakpointId !== "base" && !normalized.breakpoints.some((breakpoint) => breakpoint.id === editBreakpointId)) {
+      setEditBreakpointId("base");
+    }
+  }, [editBreakpointId, normalized.breakpoints, setEditBreakpointId]);
+
+  useEffect(() => {
+    window.localStorage.setItem("slice-dev-panel-position", JSON.stringify(panelPosition));
+  }, [panelPosition]);
+
+  const updateConfig = (patch) => {
+    setConfig((currentConfig) => normalizeSliceConfig({ ...currentConfig, ...patch }));
+  };
+  const updateActiveSlice = (patch) => {
+    setConfig((currentConfig) => updateSliceVariant(currentConfig, editBreakpointId, patch));
+  };
+  const updateBreakpoint = (patch) => {
+    if (!activeBreakpoint) return;
+    updateConfig({
+      breakpoints: normalized.breakpoints.map((breakpoint) =>
+        breakpoint.id === activeBreakpoint.id ? { ...breakpoint, ...patch } : breakpoint,
+      ),
+    });
+  };
+  const addBreakpoint = () => {
+    const existingWidths = normalized.breakpoints.map((breakpoint) => breakpoint.maxWidth);
+    const fallbackWidth = existingWidths.includes(700) ? 360 : 700;
+    const nextBreakpoint = normalizeSliceBreakpoint(
+      {
+        id: `slice-bp-${Date.now()}`,
+        label: `<= ${fallbackWidth}px`,
+        maxWidth: fallbackWidth,
+        xGuides: activeSliceConfig.xGuides,
+        yGuides: activeSliceConfig.yGuides,
+        columnModes: activeSliceConfig.columnModes,
+        rowModes: activeSliceConfig.rowModes,
+      },
+      normalized.breakpoints.length,
+      normalized.sourceWidth,
+      normalized.sourceHeight,
+      activeSliceConfig.xGuides,
+      activeSliceConfig.yGuides,
+      activeSliceConfig.columnModes,
+      activeSliceConfig.rowModes,
+    );
+
+    updateConfig({ breakpoints: [...normalized.breakpoints, nextBreakpoint] });
+    setEditBreakpointId(nextBreakpoint.id);
+  };
+  const removeActiveBreakpoint = () => {
+    if (!activeBreakpoint) return;
+    updateConfig({ breakpoints: normalized.breakpoints.filter((breakpoint) => breakpoint.id !== activeBreakpoint.id) });
+    setEditBreakpointId("base");
+  };
+  const addGuide = (axis) => {
+    if (axis === "x") {
+      const nextGuide = Math.round(activeSliceConfig.sourceWidth / 2);
+      updateActiveSlice({ xGuides: [...activeSliceConfig.xGuides, nextGuide] });
+    } else {
+      const nextGuide = Math.round(activeSliceConfig.sourceHeight / 2);
+      updateActiveSlice({ yGuides: [...activeSliceConfig.yGuides, nextGuide] });
+    }
+  };
+  const removeGuide = (axis, index) => {
+    if (axis === "x") {
+      updateActiveSlice({ xGuides: activeSliceConfig.xGuides.filter((_, guideIndex) => guideIndex !== index) });
+    } else {
+      updateActiveSlice({ yGuides: activeSliceConfig.yGuides.filter((_, guideIndex) => guideIndex !== index) });
+    }
+  };
+  const updateMode = (axis, index, mode) => {
+    if (axis === "x") {
+      updateActiveSlice({
+        columnModes: activeSliceConfig.columnModes.map((currentMode, modeIndex) => (modeIndex === index ? mode : currentMode)),
+      });
+    } else {
+      updateActiveSlice({
+        rowModes: activeSliceConfig.rowModes.map((currentMode, modeIndex) => (modeIndex === index ? mode : currentMode)),
+      });
+    }
+  };
+  const startPanelDrag = (event) => {
+    if (event.button !== 0) return;
+    if (event.target.closest("button, input, select, textarea")) return;
+
+    event.preventDefault();
+    const startX = event.clientX;
+    const startY = event.clientY;
+    const startPosition = panelPosition;
+
+    const onPointerMove = (moveEvent) => {
+      moveEvent.preventDefault();
+      setPanelPosition(
+        clampPanelPosition({
+          x: startPosition.x + moveEvent.clientX - startX,
+          y: startPosition.y + moveEvent.clientY - startY,
+        }),
+      );
+    };
+    const onPointerUp = () => {
+      document.removeEventListener("pointermove", onPointerMove, true);
+      document.removeEventListener("pointerup", onPointerUp, true);
+      document.documentElement.classList.remove("slice-panel-dragging");
+    };
+
+    document.documentElement.classList.add("slice-panel-dragging");
+    document.addEventListener("pointermove", onPointerMove, true);
+    document.addEventListener("pointerup", onPointerUp, true);
+  };
+
+  const applyConfig = async () => {
+    setMessage("Saving...");
+    try {
+      const response = await fetch("/__slice-dev/apply-config", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ config: normalizeSliceConfig(config) }),
+      });
+      const result = await response.json();
+      if (!result.ok) throw new Error(result.error || "Save failed");
+      setMessage("Saved to code.");
+    } catch (error) {
+      setMessage(error.message);
+    }
+  };
+
+  if (hidden) {
+    return (
+      <button
+        className="slice-dev-tab"
+        type="button"
+        onClick={() => {
+          updateConfig({ showGuides: true });
+          setGuidesVisible(true);
+          setHidden(false);
+        }}
+      >
+        Slicer
+      </button>
+    );
+  }
+
+  return (
+    <aside
+      className="slice-dev-panel"
+      style={{ left: `${panelPosition.x}px`, top: `${panelPosition.y}px` }}
+      aria-label="Border slicer tool"
+      data-lenis-prevent
+    >
+      <div className="slice-dev-header" onPointerDown={startPanelDrag}>
+        <strong>Border Slicer</strong>
+        <button type="button" onClick={() => setHidden(true)}>
+          Hide
+        </button>
+      </div>
+      <p className="slice-dev-help">
+        Drag the red guides on the image. Use Left + right or Top + bottom when you want the whole decoration to resize.
+      </p>
+      <BookTextField label="Source" value={normalized.source} onChange={(source) => updateConfig({ source })} />
+      <BookNumberField
+        label="Source W"
+        value={normalized.sourceWidth}
+        min={1}
+        step={1}
+        onChange={(sourceWidth) => updateConfig({ sourceWidth })}
+      />
+      <BookNumberField
+        label="Source H"
+        value={normalized.sourceHeight}
+        min={1}
+        step={1}
+        onChange={(sourceHeight) => updateConfig({ sourceHeight })}
+      />
+      <BookNumberField
+        label="Output width"
+        value={normalized.width}
+        min={1}
+        step={1}
+        onChange={(width) => updateConfig({ width })}
+      />
+      <BookNumberField
+        label="Output height"
+        value={normalized.height}
+        min={1}
+        step={1}
+        onChange={(height) => updateConfig({ height })}
+      />
+      <div className="slice-dev-section">
+        <span>Constraints</span>
+        <div className="slice-dev-row">
+          <label>Horizontal</label>
+          <select
+            value={normalized.horizontalConstraint}
+            onChange={(event) => updateConfig({ horizontalConstraint: event.target.value })}
+          >
+            <option value="left">Left fixed</option>
+            <option value="right">Right fixed</option>
+            <option value="center">Center fixed</option>
+            <option value="stretch">Left + right resize</option>
+          </select>
+        </div>
+        <div className="slice-dev-row">
+          <label>Vertical</label>
+          <select
+            value={normalized.verticalConstraint}
+            onChange={(event) => updateConfig({ verticalConstraint: event.target.value })}
+          >
+            <option value="top">Top fixed</option>
+            <option value="bottom">Bottom fixed</option>
+            <option value="center">Center fixed</option>
+            <option value="stretch">Top + bottom resize</option>
+          </select>
+        </div>
+      </div>
+      <BookNumberField label="Move down" value={normalized.top} step={1} onChange={(top) => updateConfig({ top })} />
+      <BookNumberField label="Move from left" value={normalized.left} step={1} onChange={(left) => updateConfig({ left })} />
+      <BookNumberField label="Move from right" value={normalized.right} step={1} onChange={(right) => updateConfig({ right })} />
+      <BookNumberField label="Move from bottom" value={normalized.bottom} step={1} onChange={(bottom) => updateConfig({ bottom })} />
+      <div className="slice-dev-section">
+        <div className="slice-dev-section-header">
+          <span>Breakpoint guides</span>
+          <button type="button" onClick={addBreakpoint}>
+            Add
+          </button>
+        </div>
+        <div className="slice-dev-row">
+          <label>Edit</label>
+          <select value={editBreakpointId} onChange={(event) => setEditBreakpointId(event.target.value)}>
+            <option value="base">Base / desktop</option>
+            {normalized.breakpoints.map((breakpoint) => (
+              <option key={breakpoint.id} value={breakpoint.id}>
+                {breakpoint.label}
+              </option>
+            ))}
+          </select>
+        </div>
+        {activeBreakpoint ? (
+          <>
+            <BookNumberField
+              label="Max screen"
+              value={activeBreakpoint.maxWidth}
+              min={1}
+              step={1}
+              onChange={(maxWidth) => updateBreakpoint({ maxWidth, label: `<= ${Math.round(maxWidth)}px` })}
+            />
+            <button type="button" onClick={removeActiveBreakpoint}>
+              Delete selected breakpoint
+            </button>
+          </>
+        ) : (
+          <p className="slice-dev-help">Base is used above all breakpoint sizes. Add a breakpoint for phone/tablet guide values.</p>
+        )}
+      </div>
+      <div className="slice-dev-section">
+        <div className="slice-dev-section-header">
+          <span>Vertical guides</span>
+          <button type="button" onClick={() => addGuide("x")}>
+            Add
+          </button>
+        </div>
+        {activeSliceConfig.xGuides.map((guide, index) => (
+          <div className="slice-dev-guide-row" key={`x-${index}`}>
+            <BookNumberField
+              label={`X ${index + 1}`}
+              value={guide}
+              min={1}
+              max={activeSliceConfig.sourceWidth - 1}
+              step={1}
+              onChange={(nextGuide) =>
+                updateActiveSlice({
+                  xGuides: activeSliceConfig.xGuides.map((currentGuide, guideIndex) =>
+                    guideIndex === index ? nextGuide : currentGuide,
+                  ),
+                })
+              }
+            />
+            <button type="button" onClick={() => removeGuide("x", index)}>
+              Delete
+            </button>
+          </div>
+        ))}
+      </div>
+      <div className="slice-dev-section">
+        <div className="slice-dev-section-header">
+          <span>Horizontal guides</span>
+          <button type="button" onClick={() => addGuide("y")}>
+            Add
+          </button>
+        </div>
+        {activeSliceConfig.yGuides.map((guide, index) => (
+          <div className="slice-dev-guide-row" key={`y-${index}`}>
+            <BookNumberField
+              label={`Y ${index + 1}`}
+              value={guide}
+              min={1}
+              max={activeSliceConfig.sourceHeight - 1}
+              step={1}
+              onChange={(nextGuide) =>
+                updateActiveSlice({
+                  yGuides: activeSliceConfig.yGuides.map((currentGuide, guideIndex) =>
+                    guideIndex === index ? nextGuide : currentGuide,
+                  ),
+                })
+              }
+            />
+            <button type="button" onClick={() => removeGuide("y", index)}>
+              Delete
+            </button>
+          </div>
+        ))}
+      </div>
+      <div className="slice-dev-section">
+        <span>Column behavior</span>
+        {activeSliceConfig.columnModes.map((mode, index) => (
+          <SliceModeField
+            key={`column-${index}`}
+            label={`Column ${index + 1}`}
+            value={mode}
+            onChange={(nextMode) => updateMode("x", index, nextMode)}
+          />
+        ))}
+      </div>
+      <div className="slice-dev-section">
+        <span>Row behavior</span>
+        {activeSliceConfig.rowModes.map((mode, index) => (
+          <SliceModeField
+            key={`row-${index}`}
+            label={`Row ${index + 1}`}
+            value={mode}
+            onChange={(nextMode) => updateMode("y", index, nextMode)}
+          />
+        ))}
+      </div>
+      <label className="slice-dev-check">
+        <span>Show guides</span>
+        <input
+          type="checkbox"
+          checked={guidesVisible}
+          onChange={(event) => {
+            setGuidesVisible(event.target.checked);
+            updateConfig({ showGuides: event.target.checked });
+          }}
+        />
+      </label>
+      <div className="slice-dev-actions">
+        <button type="button" onClick={() => setConfig(normalizeSliceConfig(BORDER_SLICE_CONFIG))}>
+          Reset
+        </button>
+        <button type="button" onClick={applyConfig}>
+          Apply to code
+        </button>
+      </div>
+      {message ? <p className="slice-dev-message">{message}</p> : null}
+    </aside>
+  );
+}
+
 function BookDevPanel({ config, setConfig }) {
   const [hidden, setHidden] = useState(true);
   const [message, setMessage] = useState("");
   const [riveFiles, setRiveFiles] = useState([]);
   const [riveMetadata, setRiveMetadata] = useState(null);
   const [riveHints, setRiveHints] = useState(null);
+  const [panelPosition, setPanelPosition] = useState(() => {
+    try {
+      const saved = window.localStorage.getItem("book-dev-panel-position");
+      return saved ? clampPanelPosition(JSON.parse(saved)) : defaultBookPanelPosition();
+    } catch {
+      return defaultBookPanelPosition();
+    }
+  });
   const normalized = normalizeBookConfig(config);
   const [selectedPageId, setSelectedPageId] = useState(normalized.pages[0]?.id || "");
   const selectedPage =
@@ -1830,6 +3060,18 @@ function BookDevPanel({ config, setConfig }) {
   useEffect(() => {
     loadRiveFiles();
   }, []);
+
+  useEffect(() => {
+    const onResize = () => {
+      setPanelPosition((current) => clampPanelPosition(current));
+    };
+    window.addEventListener("resize", onResize);
+    return () => window.removeEventListener("resize", onResize);
+  }, []);
+
+  useEffect(() => {
+    window.localStorage.setItem("book-dev-panel-position", JSON.stringify(panelPosition));
+  }, [panelPosition]);
 
   useEffect(() => {
     let cancelled = false;
@@ -2040,6 +3282,32 @@ function BookDevPanel({ config, setConfig }) {
     }
   };
 
+  const startPanelDrag = (event) => {
+    if (event.button !== 0 || event.target.closest("button, input, select, textarea")) return;
+
+    const startX = event.clientX;
+    const startY = event.clientY;
+    const startPosition = panelPosition;
+
+    const onPointerMove = (moveEvent) => {
+      moveEvent.preventDefault();
+      setPanelPosition(
+        clampPanelPosition({
+          x: startPosition.x + moveEvent.clientX - startX,
+          y: startPosition.y + moveEvent.clientY - startY,
+        }),
+      );
+    };
+
+    const onPointerUp = () => {
+      document.removeEventListener("pointermove", onPointerMove, true);
+      document.removeEventListener("pointerup", onPointerUp, true);
+    };
+
+    document.addEventListener("pointermove", onPointerMove, true);
+    document.addEventListener("pointerup", onPointerUp, true);
+  };
+
   if (hidden) {
     return (
       <button className="book-dev-tab" type="button" onClick={() => setHidden(false)}>
@@ -2049,8 +3317,13 @@ function BookDevPanel({ config, setConfig }) {
   }
 
   return (
-    <aside className="book-dev-panel" aria-label="Flip book editor">
-      <div className="book-dev-header">
+    <aside
+      className="book-dev-panel"
+      aria-label="Flip book editor"
+      style={{ left: `${panelPosition.x}px`, top: `${panelPosition.y}px` }}
+      data-lenis-prevent
+    >
+      <div className="book-dev-header" onPointerDown={startPanelDrag}>
         <div>
           <strong>Book</strong>
           <span>Flip book editor</span>
@@ -2284,11 +3557,16 @@ function App() {
     (VINE_CONFIGS.length ? VINE_CONFIGS : [DEFAULT_VINE_CONFIG]).map(normalizeVineConfig),
   );
   const [bookConfig, setBookConfig] = useState(() => normalizeBookConfig(BOOK_CONFIG));
+  const [vineColors, setVineColors] = useState(() => normalizeVineColors(VINE_GLOBAL_COLORS));
+  const [sliceConfig, setSliceConfig] = useState(() => normalizeSliceConfig(BORDER_SLICE_CONFIG));
+  const [sliceGuidesVisible, setSliceGuidesVisible] = useState(false);
+  const [sliceEditBreakpointId, setSliceEditBreakpointId] = useState("base");
 
   return (
     <main className="page">
-      <section className="stage" aria-label="Portfolio hero">
-        <ProceduralVines configs={vineConfigs} />
+      <LenisSmoothScroll />
+      <section className="section-1" aria-label="Portfolio hero">
+        <ProceduralVines configs={vineConfigs} colors={vineColors} />
         <LogoTicker />
         <img
           className="corner-illustration corner-illustration-left"
@@ -2354,13 +3632,60 @@ function App() {
           </div>
         </div>
       </section>
-      <section className="scroll-section scroll-section-coral" aria-label="Portfolio section two">
+      <section className="section-2" aria-label="Portfolio section two">
+        <img
+          className="section-2-decoration section-2-rooftop"
+          src="/chinese-rooftop.svg"
+          alt=""
+          aria-hidden="true"
+        />
+        <div className="section-2-border-layer" aria-hidden={sliceGuidesVisible ? "false" : "true"}>
+          <div className="section-2-border-slot section-2-border-slot-left">
+            <SlicedBorderDecoration
+              config={sliceConfig}
+              setConfig={setSliceConfig}
+              guidesVisible={false}
+              editBreakpointId={sliceEditBreakpointId}
+            />
+          </div>
+          <div
+            className={`section-2-border-wrap section-2-border-slot section-2-border-slot-right${
+              sliceGuidesVisible ? " is-editing" : ""
+            }`}
+          >
+            <SlicedBorderDecoration
+              config={sliceConfig}
+              setConfig={setSliceConfig}
+              guidesVisible={sliceGuidesVisible}
+              editBreakpointId={sliceEditBreakpointId}
+            />
+          </div>
+        </div>
+        <img
+          className="section-coral-illustration section-coral-illustration-top-right"
+          src="/stone-crystal-left.svg"
+          alt=""
+          aria-hidden="true"
+        />
         <FlipBook config={bookConfig} />
       </section>
       <section className="scroll-section scroll-section-mint" aria-label="Portfolio section three" />
       <RiveDevPanel />
-      <VineDevPanel configs={vineConfigs} setConfigs={setVineConfigs} />
+      <VineDevPanel
+        configs={vineConfigs}
+        setConfigs={setVineConfigs}
+        colors={vineColors}
+        setColors={setVineColors}
+      />
       <BookDevPanel config={bookConfig} setConfig={setBookConfig} />
+      <SliceDevPanel
+        config={sliceConfig}
+        setConfig={setSliceConfig}
+        guidesVisible={sliceGuidesVisible}
+        setGuidesVisible={setSliceGuidesVisible}
+        editBreakpointId={sliceEditBreakpointId}
+        setEditBreakpointId={setSliceEditBreakpointId}
+      />
     </main>
   );
 }

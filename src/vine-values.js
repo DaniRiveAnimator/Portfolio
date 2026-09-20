@@ -1,3 +1,8 @@
+export const VINE_GLOBAL_COLORS = {
+  "vineColor": "#649640",
+  "leafStrokeColor": "#649641"
+};
+
 export const VINE_CONFIGS = [
   {
     "id": "vine-1",
@@ -12,7 +17,7 @@ export const VINE_CONFIGS = [
     "toX": 1.08,
     "toY": 0.36,
     "toAttach": 100,
-    "points": 24,
+    "points": 20,
     "iterations": 7,
     "stiffness": 0.92,
     "sag": 0.42,
@@ -66,7 +71,7 @@ export const VINE_CONFIGS = [
     "leafStart": 0.07,
     "leafEnd": 0.94,
     "leafJitter": 0.08,
-    "leafOffset": 4,
+    "leafOffset": 5,
     "leafAngle": 68,
     "leafAttach": 0,
     "flowers": 1,
@@ -176,7 +181,7 @@ export const VINE_CONFIGS = [
     "toX": 0,
     "toY": 0.63,
     "toAttach": 100,
-    "points": 22,
+    "points": 17,
     "iterations": 7,
     "stiffness": 0.92,
     "sag": 0.42,
@@ -258,7 +263,7 @@ export const VINE_CONFIGS = [
     "toX": 0,
     "toY": 0.13,
     "toAttach": 100,
-    "points": 20,
+    "points": 17,
     "iterations": 7,
     "stiffness": 0.69,
     "sag": 0.42,
