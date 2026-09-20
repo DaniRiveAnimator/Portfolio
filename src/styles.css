@@ -230,6 +230,10 @@ a {
   pointer-events: none;
 }
 
+.vine-layer-webgl {
+  display: block;
+}
+
 .vine-stem {
   fill: none;
   stroke-linecap: round;

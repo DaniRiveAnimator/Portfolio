@@ -1491,6 +1491,438 @@ function ProceduralVines({ configs, colors = DEFAULT_VINE_GLOBAL_COLORS }) {
   );
 }
 
+function createVineWebGLRenderer(canvas) {
+  const gl = canvas.getContext("webgl", {
+    alpha: true,
+    antialias: true,
+    premultipliedAlpha: true,
+  });
+  if (!gl) return null;
+
+  const vertexShader = gl.createShader(gl.VERTEX_SHADER);
+  gl.shaderSource(
+    vertexShader,
+    `
+      attribute vec2 a_position;
+      attribute vec4 a_color;
+      uniform vec2 u_resolution;
+      varying vec4 v_color;
+
+      void main() {
+        vec2 zeroToOne = a_position / u_resolution;
+        vec2 clip = zeroToOne * 2.0 - 1.0;
+        gl_Position = vec4(clip * vec2(1.0, -1.0), 0.0, 1.0);
+        v_color = a_color;
+      }
+    `,
+  );
+  gl.compileShader(vertexShader);
+
+  const fragmentShader = gl.createShader(gl.FRAGMENT_SHADER);
+  gl.shaderSource(
+    fragmentShader,
+    `
+      precision mediump float;
+      varying vec4 v_color;
+
+      void main() {
+        gl_FragColor = v_color;
+      }
+    `,
+  );
+  gl.compileShader(fragmentShader);
+
+  const program = gl.createProgram();
+  gl.attachShader(program, vertexShader);
+  gl.attachShader(program, fragmentShader);
+  gl.linkProgram(program);
+
+  const buffer = gl.createBuffer();
+  const positionLocation = gl.getAttribLocation(program, "a_position");
+  const colorLocation = gl.getAttribLocation(program, "a_color");
+  const resolutionLocation = gl.getUniformLocation(program, "u_resolution");
+
+  gl.enable(gl.BLEND);
+  gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
+
+  return {
+    draw(vertices, width, height) {
+      gl.viewport(0, 0, canvas.width, canvas.height);
+      gl.clearColor(0, 0, 0, 0);
+      gl.clear(gl.COLOR_BUFFER_BIT);
+      if (vertices.length === 0) return;
+
+      gl.useProgram(program);
+      gl.uniform2f(resolutionLocation, width, height);
+      gl.bindBuffer(gl.ARRAY_BUFFER, buffer);
+      gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(vertices), gl.DYNAMIC_DRAW);
+
+      const stride = 6 * Float32Array.BYTES_PER_ELEMENT;
+      gl.enableVertexAttribArray(positionLocation);
+      gl.vertexAttribPointer(positionLocation, 2, gl.FLOAT, false, stride, 0);
+      gl.enableVertexAttribArray(colorLocation);
+      gl.vertexAttribPointer(colorLocation, 4, gl.FLOAT, false, stride, 2 * Float32Array.BYTES_PER_ELEMENT);
+      gl.drawArrays(gl.TRIANGLES, 0, vertices.length / 6);
+    },
+    destroy() {
+      gl.deleteBuffer(buffer);
+      gl.deleteProgram(program);
+      gl.deleteShader(vertexShader);
+      gl.deleteShader(fragmentShader);
+    },
+  };
+}
+
+function pushVineVertex(vertices, point, color) {
+  vertices.push(point.x, point.y, color.r, color.g, color.b, color.a);
+}
+
+function pushVineQuad(vertices, a, b, c, d, color) {
+  pushVineVertex(vertices, a, color);
+  pushVineVertex(vertices, b, color);
+  pushVineVertex(vertices, c, color);
+  pushVineVertex(vertices, a, color);
+  pushVineVertex(vertices, c, color);
+  pushVineVertex(vertices, d, color);
+}
+
+function pushVineTriangle(vertices, a, b, c, color) {
+  pushVineVertex(vertices, a, color);
+  pushVineVertex(vertices, b, color);
+  pushVineVertex(vertices, c, color);
+}
+
+function pushVineStroke(vertices, points, thickness, color) {
+  if (points.length < 2) return;
+  const radius = Math.max(1, thickness / 2);
+
+  for (let index = 0; index < points.length - 1; index += 1) {
+    const start = points[index];
+    const end = points[index + 1];
+    const dx = end.x - start.x;
+    const dy = end.y - start.y;
+    const length = Math.hypot(dx, dy) || 1;
+    const nx = (-dy / length) * radius;
+    const ny = (dx / length) * radius;
+    pushVineQuad(
+      vertices,
+      { x: start.x + nx, y: start.y + ny },
+      { x: end.x + nx, y: end.y + ny },
+      { x: end.x - nx, y: end.y - ny },
+      { x: start.x - nx, y: start.y - ny },
+      color,
+    );
+  }
+}
+
+function pushVineLeaf(vertices, leaf, color) {
+  const angle = (leaf.angle * Math.PI) / 180;
+  const cos = Math.cos(angle);
+  const sin = Math.sin(angle);
+  const root = { x: -leaf.attachOffset, y: 0 };
+  const tip = { x: leaf.size - leaf.attachOffset, y: 0 };
+  const top = { x: leaf.size * 0.46 - leaf.attachOffset, y: -leaf.size * 0.46 };
+  const bottom = { x: leaf.size * 0.46 - leaf.attachOffset, y: leaf.size * 0.46 };
+  const transform = (point) => ({
+    x: leaf.x + point.x * cos - point.y * sin,
+    y: leaf.y + point.x * sin + point.y * cos,
+  });
+
+  pushVineTriangle(vertices, transform(root), transform(top), transform(tip), color);
+  pushVineTriangle(vertices, transform(root), transform(tip), transform(bottom), color);
+}
+
+function pushVineFlower(vertices, flower, color) {
+  const angle = (flower.angle * Math.PI) / 180;
+  const cos = Math.cos(angle);
+  const sin = Math.sin(angle);
+  const radius = flower.size * 0.42;
+  const points = [
+    { x: 0, y: -radius },
+    { x: radius, y: 0 },
+    { x: 0, y: radius },
+    { x: -radius, y: 0 },
+  ].map((point) => ({
+    x: flower.x + point.x * cos - point.y * sin,
+    y: flower.y + point.x * sin + point.y * cos,
+  }));
+
+  pushVineTriangle(vertices, points[0], points[1], points[2], color);
+  pushVineTriangle(vertices, points[0], points[2], points[3], color);
+}
+
+function colorToWebGL(hex, alpha = 1) {
+  const rgb = hexToRgb(hex) ?? { r: 88, g: 173, b: 140 };
+  return {
+    r: rgb.r / 255,
+    g: rgb.g / 255,
+    b: rgb.b / 255,
+    a: alpha,
+  };
+}
+
+function WebGLProceduralVines({ configs, colors = DEFAULT_VINE_GLOBAL_COLORS }) {
+  const canvasRef = useRef(null);
+  const simulationRef = useRef(new Map());
+  const pointerRef = useRef({ active: false, x: 0, y: 0 });
+  const pageVisibleRef = useRef(true);
+
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    if (!canvas) return undefined;
+
+    const renderer = createVineWebGLRenderer(canvas);
+    if (!renderer) return undefined;
+
+    let frameId = 0;
+    let idleTimeoutId = 0;
+    let lastTime = performance.now();
+    let wasPageVisible = document.visibilityState !== "hidden";
+    const vineColors = normalizeVineColors(colors);
+    const stemColor = colorToWebGL(vineColors.vineColor);
+    const leafColor = colorToWebGL(LEAF_FILL_COLOR);
+    const flowerColor = colorToWebGL("#f7f7f7");
+
+    const sizeCanvas = () => {
+      const rect = canvas.getBoundingClientRect();
+      const ratio = Math.min(window.devicePixelRatio || 1, 1.5);
+      canvas.width = Math.max(1, Math.round(rect.width * ratio));
+      canvas.height = Math.max(1, Math.round(rect.height * ratio));
+    };
+
+    const scheduleUpdate = (delay = 0) => {
+      if (delay > 0) {
+        idleTimeoutId = window.setTimeout(() => {
+          frameId = requestAnimationFrame(update);
+        }, delay);
+        return;
+      }
+
+      frameId = requestAnimationFrame(update);
+    };
+
+    const resetVineMotion = () => {
+      pointerRef.current.active = false;
+      simulationRef.current.forEach((simulation) => {
+        if (!Array.isArray(simulation.particles)) return;
+        simulation.particles = simulation.particles.map((particle) => ({
+          ...particle,
+          px: particle.x,
+          py: particle.y,
+        }));
+        simulation.settleFrames = 0;
+        simulation.asleep = false;
+      });
+    };
+
+    const updatePageVisibility = () => {
+      const isPageVisible = document.visibilityState !== "hidden";
+      pageVisibleRef.current = isPageVisible;
+      if (isPageVisible && !wasPageVisible) {
+        lastTime = performance.now();
+        resetVineMotion();
+      }
+      wasPageVisible = isPageVisible;
+    };
+
+    const updatePointer = (event) => {
+      const rect = canvas.getBoundingClientRect();
+      pointerRef.current = {
+        active: true,
+        x: event.clientX - rect.left,
+        y: event.clientY - rect.top,
+      };
+    };
+
+    const clearPointer = () => {
+      pointerRef.current.active = false;
+    };
+
+    const update = (time) => {
+      const rect = canvas.getBoundingClientRect();
+      if (!pageVisibleRef.current || rect.width <= 0 || rect.height <= 0) {
+        lastTime = time;
+        scheduleUpdate(VINE_IDLE_FRAME_DELAY);
+        return;
+      }
+
+      const rawDelta = time - lastTime;
+      if (rawDelta > 250) {
+        lastTime = time;
+        resetVineMotion();
+      }
+
+      const activeConfigs = configs.filter(isVineTriggerActive);
+      if (activeConfigs.length === 0) {
+        renderer.draw([], rect.width, rect.height);
+        lastTime = time;
+        scheduleUpdate(VINE_IDLE_FRAME_DELAY);
+        return;
+      }
+
+      const vertices = [];
+      const pointer = pointerRef.current;
+
+      activeConfigs.forEach((config) => {
+        const liveStart = resolveVineAnchor(config, "from", canvas);
+        const liveEnd = resolveVineAnchor(config, "to", canvas);
+        const existing = simulationRef.current.get(config.id);
+        const startRest = existing?.startRest ?? liveStart;
+        const endRest = existing?.endRest ?? liveEnd;
+        const start = blendVineAnchor(startRest, liveStart, config.fromAttach);
+        const end = blendVineAnchor(endRest, liveEnd, config.toAttach);
+        const signature = JSON.stringify(config);
+        const configChanged = existing?.signature !== signature;
+        const pointerNearby =
+          config.pointerStrength > 0 &&
+          pointer.active &&
+          existing?.particles?.some(
+            (particle) => Math.hypot(particle.x - pointer.x, particle.y - pointer.y) < 90,
+          );
+        const endpointMoved =
+          !existing?.start ||
+          Math.hypot(start.x - existing.start.x, start.y - existing.start.y) > 0.25 ||
+          Math.hypot(end.x - existing.end.x, end.y - existing.end.y) > 0.25;
+
+        if (
+          existing?.asleep &&
+          !endpointMoved &&
+          !configChanged &&
+          !pointerNearby &&
+          Math.abs(config.wind) < 0.001
+        ) {
+          pushVineStroke(vertices, existing.particles, config.thickness, stemColor);
+          existing.leaves.forEach((leaf) => pushVineLeaf(vertices, leaf, leafColor));
+          existing.flowers.forEach((flower) => pushVineFlower(vertices, flower, flowerColor));
+          return;
+        }
+
+        const requiredCount = clampValue(Math.round(config.points), 4, 80);
+        let particles =
+          !configChanged && existing?.particles?.length === requiredCount
+            ? existing.particles
+            : createVineParticles(config, start, end);
+
+        const delta = (time - lastTime) / 16.67;
+        const segmentLength =
+          Math.hypot(end.x - start.x, end.y - start.y) / Math.max(1, particles.length - 1);
+        const gravity = config.gravity * 0.26 * delta;
+        const windPhase = time * 0.00045 + config.seed;
+        const wind = Math.sin(windPhase) * config.wind * 0.055 * delta;
+
+        particles = particles.map((particle, index) => {
+          if (index === 0) return { ...particle, x: start.x, y: start.y, px: start.x, py: start.y };
+          if (index === particles.length - 1) return { ...particle, x: end.x, y: end.y, px: end.x, py: end.y };
+
+          const t = index / (particles.length - 1);
+          const windWeight = Math.sin(t * Math.PI);
+          const vx = (particle.x - particle.px) * 0.955;
+          const vy = (particle.y - particle.py) * 0.93;
+          const pointerDx = particle.x - pointer.x;
+          const pointerDy = particle.y - pointer.y;
+          const pointerDistance = Math.hypot(pointerDx, pointerDy) || 1;
+          const pointerStrength =
+            config.pointerStrength > 0 && pointer.active && pointerDistance < 90
+              ? ((90 - pointerDistance) / 90) * 0.28 * config.pointerStrength * delta
+              : 0;
+
+          return {
+            x: particle.x + vx + wind * windWeight + (pointerDx / pointerDistance) * pointerStrength,
+            y: particle.y + vy + gravity + (pointerDy / pointerDistance) * pointerStrength,
+            px: particle.x,
+            py: particle.y,
+          };
+        });
+
+        for (let pass = 0; pass < config.iterations; pass += 1) {
+          particles[0].x = start.x;
+          particles[0].y = start.y;
+          particles[particles.length - 1].x = end.x;
+          particles[particles.length - 1].y = end.y;
+
+          for (let index = 0; index < particles.length - 1; index += 1) {
+            const current = particles[index];
+            const next = particles[index + 1];
+            const dx = next.x - current.x;
+            const dy = next.y - current.y;
+            const distance = Math.hypot(dx, dy) || 1;
+            const correction = ((distance - segmentLength) / distance) * config.stiffness;
+            const offsetX = dx * correction * 0.5;
+            const offsetY = dy * correction * 0.5;
+
+            if (index !== 0) {
+              current.x += offsetX;
+              current.y += offsetY;
+            }
+
+            if (index + 1 !== particles.length - 1) {
+              next.x -= offsetX;
+              next.y -= offsetY;
+            }
+          }
+        }
+
+        const leaves = buildVineLeaves(particles, config);
+        const flowers = buildVineFlowers(particles, config);
+        const settleFrames =
+          !endpointMoved && !configChanged && !pointerNearby && Math.abs(config.wind) < 0.001
+            ? (existing?.settleFrames ?? 0) + 1
+            : 0;
+
+        simulationRef.current.set(config.id, {
+          particles,
+          leaves,
+          flowers,
+          startRest,
+          endRest,
+          start,
+          end,
+          signature,
+          settleFrames,
+          asleep: settleFrames > VINE_SLEEP_AFTER_FRAMES,
+        });
+
+        pushVineStroke(vertices, particles, config.thickness, stemColor);
+        leaves.forEach((leaf) => pushVineLeaf(vertices, leaf, leafColor));
+        flowers.forEach((flower) => pushVineFlower(vertices, flower, flowerColor));
+      });
+
+      renderer.draw(vertices, rect.width, rect.height);
+      lastTime = time;
+
+      const allActiveVinesSleeping = activeConfigs.every((config) => {
+        const simulation = simulationRef.current.get(config.id);
+        return simulation?.asleep && Math.abs(config.wind) < 0.001;
+      });
+      scheduleUpdate(allActiveVinesSleeping && !pointerRef.current.active ? VINE_IDLE_FRAME_DELAY : 0);
+    };
+
+    sizeCanvas();
+    const observer = new ResizeObserver(() => {
+      sizeCanvas();
+      resetVineMotion();
+    });
+    observer.observe(canvas);
+    updatePageVisibility();
+    document.addEventListener("visibilitychange", updatePageVisibility);
+    window.addEventListener("pointermove", updatePointer, { passive: true });
+    window.addEventListener("pointerleave", clearPointer);
+    scheduleUpdate();
+
+    return () => {
+      cancelAnimationFrame(frameId);
+      window.clearTimeout(idleTimeoutId);
+      observer.disconnect();
+      renderer.destroy();
+      document.removeEventListener("visibilitychange", updatePageVisibility);
+      window.removeEventListener("pointermove", updatePointer);
+      window.removeEventListener("pointerleave", clearPointer);
+    };
+  }, [configs, colors]);
+
+  return <canvas ref={canvasRef} className="vine-layer vine-layer-webgl" aria-hidden="true" />;
+}
+
 function VineNumberField({ label, value, min, max, step = 0.01, onChange }) {
   return (
     <div className="vine-dev-row">
@@ -3566,7 +3998,7 @@ function App() {
     <main className="page">
       <LenisSmoothScroll />
       <section className="section-1" aria-label="Portfolio hero">
-        <ProceduralVines configs={vineConfigs} colors={vineColors} />
+        <WebGLProceduralVines configs={vineConfigs} colors={vineColors} />
         <LogoTicker />
         <img
           className="corner-illustration corner-illustration-left"
