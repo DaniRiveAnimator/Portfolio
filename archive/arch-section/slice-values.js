@@ -1,9 +1,9 @@
 export const BORDER_SLICE_CONFIG = {
   "source": "/borders-top-right.svg",
-  "sourceWidth": 428.504375,
-  "sourceHeight": 806.490234375,
-  "width": 470,
-  "height": 812,
+  "sourceWidth": 380.5,
+  "sourceHeight": 742.3753515625,
+  "width": 444.4902734375,
+  "height": 651.94796875,
   "top": 0,
   "left": 0,
   "right": 0,
@@ -11,12 +11,12 @@ export const BORDER_SLICE_CONFIG = {
   "horizontalConstraint": "stretch",
   "verticalConstraint": "stretch",
   "xGuides": [
-    112,
-    261
+    102,
+    236
   ],
   "yGuides": [
-    254,
-    333
+    247,
+    325
   ],
   "columnModes": [
     "fixed",
@@ -35,7 +35,7 @@ export const BORDER_SLICE_CONFIG = {
       "maxWidth": 700,
       "xGuides": [
         115,
-        261
+        246
       ],
       "yGuides": [
         254,
@@ -58,7 +58,7 @@ export const BORDER_SLICE_CONFIG = {
       "maxWidth": 589,
       "xGuides": [
         1,
-        261
+        246
       ],
       "yGuides": [
         254,

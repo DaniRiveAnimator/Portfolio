@@ -1,0 +1,61 @@
+/* styles.css (removed 2026-12-06) */
+/* Progress indicator under the book: a row of ticks. --book-progress (0-1,
+   written by FlipBook as the section scrolls) is where the book is; each
+   tick knows its own place (--tick) and rises and turns orange the closer
+   it is to that point.
+   --book-progress-reach: how far either side of the point ticks react.
+   --book-progress-accent: the highlight colour. */
+@property --book-progress {
+  syntax: "<number>";
+  inherits: true;
+  initial-value: 0;
+}
+
+.book-progress {
+  --book-progress: 0;
+  --book-progress-reach: 0.09;
+  --book-progress-accent: #ee8a63;
+  --book-progress-rest: #d5dad8;
+  position: absolute;
+  top: calc(50% + var(--book-stage-height) * var(--book-scale, 1) / 2 + 72px);
+  left: 50%;
+  z-index: 3;
+  display: flex;
+  width: min(360px, 70%);
+  height: 26px;
+  align-items: flex-end;
+  justify-content: space-between;
+  opacity: 0;
+  pointer-events: none;
+  translate: -50% 0;
+  transition: opacity 400ms ease;
+}
+
+.book-progress.is-visible {
+  opacity: 1;
+}
+
+/* On phones the pages are not scroll-driven, so the point jumps a page at a
+   time; ease it there. */
+.book-progress[data-mode="step"] {
+  transition:
+    opacity 400ms ease,
+    --book-progress 450ms cubic-bezier(0.22, 0.61, 0.36, 1);
+}
+
+.book-progress span {
+  /* 1 on the current point, falling to 0 at the edge of the reach. */
+  --near: max(
+    0,
+    1 - max(var(--tick) - var(--book-progress), var(--book-progress) - var(--tick)) / var(--book-progress-reach)
+  );
+  flex: none;
+  width: 2px;
+  height: calc(7px + 19px * var(--near));
+  border-radius: 1px;
+  background: color-mix(
+    in srgb,
+    var(--book-progress-accent) calc(var(--near) * 100%),
+    var(--book-progress-rest)
+  );
+}

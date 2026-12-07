@@ -1,9 +1,30 @@
 export const RIVE_VIEW_MODEL_VALUES = [
   {
+    "name": "moh",
+    "type": "color",
+    "value": {
+      "hex": "#3b5834",
+      "alpha": 255
+    }
+  },
+  {
+    "name": "light-light tree",
+    "type": "color",
+    "value": {
+      "hex": "#d2b581",
+      "alpha": 255
+    }
+  },
+  {
+    "name": "tree-color",
+    "type": "number",
+    "value": 88.699997
+  },
+  {
     "name": "leafeFill",
     "type": "color",
     "value": {
-      "hex": "#cfde86",
+      "hex": "#cae294",
       "alpha": 255
     }
   },
@@ -35,7 +56,7 @@ export const RIVE_VIEW_MODEL_VALUES = [
     "name": "treeLight",
     "type": "color",
     "value": {
-      "hex": "#ad885b",
+      "hex": "#ac885c",
       "alpha": 255
     }
   },
@@ -43,7 +64,7 @@ export const RIVE_VIEW_MODEL_VALUES = [
     "name": "treeFill",
     "type": "color",
     "value": {
-      "hex": "#816547",
+      "hex": "#806548",
       "alpha": 255
     }
   },
@@ -63,7 +84,7 @@ export const RIVE_VIEW_MODEL_VALUES = [
   {
     "name": "width",
     "type": "number",
-    "value": -1
+    "value": -0.5
   },
   {
     "name": "opacity",
@@ -74,7 +95,7 @@ export const RIVE_VIEW_MODEL_VALUES = [
     "name": "colorPropertyLight",
     "type": "color",
     "value": {
-      "hex": "#cfde86",
+      "hex": "#cede88",
       "alpha": 255
     }
   },
@@ -82,7 +103,7 @@ export const RIVE_VIEW_MODEL_VALUES = [
     "name": "colorPropertyVector",
     "type": "color",
     "value": {
-      "hex": "#25402d",
+      "hex": "#25402e",
       "alpha": 255
     }
   },
@@ -90,7 +111,7 @@ export const RIVE_VIEW_MODEL_VALUES = [
     "name": "colorPropertyfill",
     "type": "color",
     "value": {
-      "hex": "#76994c",
+      "hex": "#769a4e",
       "alpha": 255
     }
   },

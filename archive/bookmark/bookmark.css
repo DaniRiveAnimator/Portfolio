@@ -1,0 +1,59 @@
+/* styles.css (removed 2026-12-06) */
+.book-page-front.has-page-saver {
+  overflow: visible;
+  backface-visibility: visible;
+}
+
+.book-page-front.has-page-saver::before {
+  z-index: 2;
+}
+
+.book-page-front.has-page-saver::after {
+  z-index: 0;
+}
+
+/* Fixed size and offset (px, not % of the page) so resizing the book in the
+   Book panel doesn't resize or move the bookmark. */
+.book-page-saver {
+  --book-page-saver-width: 52px;
+  --book-page-saver-left: 1px;
+  --book-page-saver-right: auto;
+  --book-page-saver-top: -45px;
+  position: absolute;
+  left: var(--book-page-saver-left);
+  right: var(--book-page-saver-right);
+  top: var(--book-page-saver-top);
+  z-index: 4;
+  width: var(--book-page-saver-width);
+  pointer-events: none;
+  transform: translateZ(0.25px);
+  transform-style: preserve-3d;
+  backface-visibility: visible;
+}
+
+.book-page-saver img {
+  display: block;
+  width: 100%;
+  height: auto;
+  transform: translateZ(0);
+  backface-visibility: visible;
+}
+
+.book-page-saver-back img {
+  transform: translateZ(0) scaleX(-1);
+}
+
+.book-page-saver-back {
+  display: none;
+  --book-page-saver-left: auto;
+  --book-page-saver-right: 1px;
+}
+
+
+/* inside @media phone block */
+  .book-page-saver {
+    display: none;
+    --book-page-saver-width: 14%;
+    --book-page-saver-left: 8%;
+    --book-page-saver-top: -18%;
+  }

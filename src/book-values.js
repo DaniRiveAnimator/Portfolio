@@ -161,7 +161,7 @@ export const BOOK_CONFIG = {
       "alt": "Book back cover"
     }
   ],
-  "pageWidth": 430,
+  "pageWidth": 475,
   "pageRatio": 0.8,
   "bookScale": 1,
   "perspective": 2700,

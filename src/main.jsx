@@ -2,19 +2,66 @@ import React, { useEffect, useMemo, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { Alignment, Fit, Layout, Rive } from "@rive-app/webgl2";
 import Lenis from "lenis";
+import {
+  RIVE_HERO_MAX_DPR,
+  RIVE_QUALITY_EVENT,
+  isElementVisibleInViewport,
+  setRiveFrameCap,
+  loadRiveFile,
+  observeRiveVisibility,
+  preloadRiveFiles,
+  resizeRiveCanvas,
+  setRivePlayback,
+  useRive,
+} from "./rive";
 import { RIVE_VIEW_MODEL_VALUES } from "./rive-values";
 import { VINE_CONFIGS, VINE_GLOBAL_COLORS } from "./vine-values";
 import { BOOK_CONFIG } from "./book-values";
-import { BORDER_SLICE_CONFIG } from "./slice-values";
+import { launchBookButterflies } from "./butterflies";
+import { IdleButterflies } from "./idle-butterflies";
+import { PageLoader } from "./page-loader";
+import { isLiteMode, onLiteModeChange } from "./performance-mode";
+import { isPageAsleep, onPageSleepChange } from "./page-sleep";
 import "./styles.css";
 
-const RIVE_CANVAS_MAX_DPR = 1.5;
+// Frame rate of the hero's Rive tree (see RiveCanvas).
+const HERO_RIVE_FPS = 30;
 const VINE_SLEEP_AFTER_FRAMES = 55;
 const VINE_IDLE_FRAME_DELAY = 160;
+// The vine physics runs at a fixed rate, in steps per second, whatever the
+// real frame rate is. Its feel (how much the vines sag, how springy they are)
+// depends on this number, so it is pinned instead of being left to follow the
+// display or how busy the page is. 120 matches a 120Hz screen in Chrome.
+const VINE_PHYSICS_RATE = 120;
+const VINE_PHYSICS_STEP = 1000 / VINE_PHYSICS_RATE;
+// At most this many steps per drawn frame (below ~17fps the vines slow down
+// a little instead of the page falling further behind).
+const VINE_PHYSICS_MAX_STEPS = 7;
+// How long after the last scroll event the vines wake up again (ms).
+const VINE_SCROLL_SLEEP_RELEASE = 90;
+// How long after the last window-resize event the vines are still carried
+// along with their ends instead of being pulled by them (ms).
+const VINE_RESIZE_CARRY_RELEASE = 220;
+// While they sleep, the vines' colour follows the scroll in steps this big
+// (% of the cold-to-warm blend).
+const VINE_SCROLL_COLOR_STEP = 4;
+// How recently the pointer must have moved over a vine to wake it mid-scroll (ms).
+const VINE_POINTER_AWAKE_TIME = 300;
+// The flower's three shapes (from public/document.svg, viewBox 23x21).
+const VINE_FLOWER_PATHS = {
+  petalLight:
+    "M4.471,14.297C4.834,5.794 8.965,-0.123 11.864,0.089C14.764,0.301 19.215,8.046 18.951,15.464",
+  petal:
+    "M14.828,18.59C19.867,17.069 22.497,3.676 18.902,3.501C17.764,3.446 15.103,7.149 12.461,13.69C10.033,7.627 4.528,3.584 2.975,4.029C0.29,4.798 3.107,22.129 14.828,18.59Z",
+  base:
+    "M13.736,20.821C17.972,20.372 23.585,13.296 22.57,9.812C22.317,8.942 16.443,10.02 12.322,16.419C7.76,11.704 1.22,9.079 0.215,10.305C-0.598,11.297 3.885,21.867 13.736,20.821Z",
+};
 
-function getCanvasRenderRatio() {
-  return Math.min(window.devicePixelRatio || 1, RIVE_CANVAS_MAX_DPR);
-}
+// The one-off gust the vines get while they are revealed, so they wiggle once
+// and settle: it starts `delay` ms after they mount (the reveal itself runs
+// from 150ms to 1850ms), lasts `duration` ms, and pushes one way then the
+// other with up to `strength` px per frame of force at the middle of a vine.
+const VINE_REVEAL_WIGGLE = { delay: 550, duration: 1100, strength: 0.60 };
 
 function detectViewModelPropertyType(property) {
   if (!property) return null;
@@ -230,83 +277,11 @@ function createRiveController(riveInstance) {
   };
 }
 
-function formatPropertyValue(property) {
-  if (property.type === "color") {
-    return `{ hex: "${property.hex}", alpha: ${property.alpha} }`;
-  }
-
-  if (property.type === "string") return JSON.stringify(property.value);
-  if (property.type === "trigger") return "trigger";
-  return JSON.stringify(property.value);
-}
-
-function generateViewModelCode(properties) {
-  const editableProperties = properties.filter((property) => property.type !== "list");
-  const lines = editableProperties.map((property) => {
-    if (property.type === "trigger") {
-      return `window.cardFireRive.setProperty("${property.name}");`;
-    }
-
-    return `window.cardFireRive.setProperty("${property.name}", ${formatPropertyValue(property)});`;
-  });
-
-  return lines.join("\n");
-}
-
 function applyViewModelValues(controller, values) {
   values.forEach((property) => {
     if (property.type === "trigger" || property.type === "list") return;
     controller.setProperty(property.name, property.value);
   });
-}
-
-function setRivePlayback(riveInstance, shouldPlay) {
-  if (!riveInstance) return;
-  try {
-    if (shouldPlay) {
-      riveInstance.play?.();
-    } else {
-      riveInstance.pause?.();
-    }
-  } catch (error) {
-    console.warn("Could not update Rive playback state", error);
-  }
-}
-
-function observeRiveVisibility(element, getRiveInstance) {
-  if (!element || typeof IntersectionObserver === "undefined") {
-    return () => {};
-  }
-
-  let isIntersecting = true;
-  const updatePlayback = () => {
-    setRivePlayback(getRiveInstance(), isIntersecting && !document.hidden);
-  };
-
-  const observer = new IntersectionObserver(
-    ([entry]) => {
-      isIntersecting = Boolean(entry?.isIntersecting);
-      updatePlayback();
-    },
-    {
-      root: null,
-      threshold: 0.01,
-    },
-  );
-
-  observer.observe(element);
-  document.addEventListener("visibilitychange", updatePlayback);
-
-  return () => {
-    observer.disconnect();
-    document.removeEventListener("visibilitychange", updatePlayback);
-  };
-}
-
-function isElementVisibleInViewport(element) {
-  if (!element) return true;
-  const rect = element.getBoundingClientRect();
-  return rect.bottom > 0 && rect.right > 0 && rect.top < window.innerHeight && rect.left < window.innerWidth;
 }
 
 function setRockMetafyHoverState(value) {
@@ -318,318 +293,22 @@ function setRockMetafyHoverState(value) {
   }
 }
 
-function RivePropertyControl({ property, onChange, onRefresh }) {
-  if (property.type === "number") {
-    return (
-      <div className="rive-dev-row">
-        <label htmlFor={`rive-dev-${property.name}`}>{property.name}</label>
-        <input
-          id={`rive-dev-${property.name}`}
-          type="number"
-          step="0.1"
-          inputMode="decimal"
-          value={property.value ?? 0}
-          onChange={(event) => {
-            const nextValue = Number.parseFloat(event.target.value);
-            if (Number.isNaN(nextValue)) return;
-            onChange(property.name, nextValue);
-          }}
-        />
-      </div>
-    );
-  }
-
-  if (property.type === "color") {
-    return (
-      <div className="rive-dev-row rive-dev-color-row">
-        <label htmlFor={`rive-dev-${property.name}`}>{property.name}</label>
-        <input
-          id={`rive-dev-${property.name}`}
-          type="color"
-          value={property.hex}
-          onChange={(event) =>
-            onChange(property.name, {
-              hex: event.target.value,
-              alpha: property.alpha,
-            })
-          }
-        />
-        <input
-          aria-label={`${property.name} alpha`}
-          min="0"
-          max="255"
-          type="number"
-          value={property.alpha}
-          onChange={(event) =>
-            onChange(property.name, {
-              hex: property.hex,
-              alpha: Number(event.target.value),
-            })
-          }
-        />
-      </div>
-    );
-  }
-
-  if (property.type === "boolean") {
-    return (
-      <label className="rive-dev-row rive-dev-check">
-        <span>{property.name}</span>
-        <input
-          type="checkbox"
-          checked={Boolean(property.value)}
-          onChange={(event) => onChange(property.name, event.target.checked)}
-        />
-      </label>
-    );
-  }
-
-  if (property.type === "string") {
-    return (
-      <div className="rive-dev-row">
-        <label htmlFor={`rive-dev-${property.name}`}>{property.name}</label>
-        <input
-          id={`rive-dev-${property.name}`}
-          type="text"
-          value={property.value ?? ""}
-          onChange={(event) => onChange(property.name, event.target.value)}
-        />
-      </div>
-    );
-  }
-
-  if (property.type === "enum") {
-    return (
-      <div className="rive-dev-row">
-        <label htmlFor={`rive-dev-${property.name}`}>{property.name}</label>
-        <select
-          id={`rive-dev-${property.name}`}
-          value={property.value}
-          onChange={(event) => onChange(property.name, event.target.value)}
-        >
-          {property.values.map((value) => (
-            <option key={value} value={value}>
-              {value}
-            </option>
-          ))}
-        </select>
-      </div>
-    );
-  }
-
-  if (property.type === "trigger") {
-    return (
-      <div className="rive-dev-row">
-        <span>{property.name}</span>
-        <button type="button" onClick={() => onChange(property.name)}>
-          Fire
-        </button>
-      </div>
-    );
-  }
-
-  return (
-    <div className="rive-dev-row">
-      <span>{property.name}</span>
-      <button type="button" onClick={onRefresh}>
-        Refresh
-      </button>
-    </div>
-  );
-}
-
-function RiveDevPanel() {
-  const [ready, setReady] = useState(() => Boolean(window.cardFireRive));
-  const [hidden, setHidden] = useState(true);
-  const [viewModels, setViewModels] = useState([]);
-  const [boundModel, setBoundModel] = useState(null);
-  const [selectedModel, setSelectedModel] = useState("");
-  const [selectedInstance, setSelectedInstance] = useState("");
-  const [message, setMessage] = useState("");
-
-  const refresh = () => {
-    const controller = window.cardFireRive;
-    if (!controller) {
-      setReady(false);
-      return;
-    }
-
-    const models = controller.listViewModels();
-    const bound = controller.getBoundViewModel();
-    setReady(true);
-    setViewModels(models);
-    setBoundModel(bound);
-    setSelectedModel(bound?.viewModelName ?? models[0]?.name ?? "");
-    setSelectedInstance((current) => current || models[0]?.instanceNames?.[0] || "");
-  };
-
-  useEffect(() => {
-    refresh();
-    const onReady = () => refresh();
-    window.addEventListener("card-fire-rive-ready", onReady);
-    return () => window.removeEventListener("card-fire-rive-ready", onReady);
-  }, []);
-
-  const currentModel = useMemo(
-    () => viewModels.find((model) => model.name === selectedModel) ?? viewModels[0],
-    [selectedModel, viewModels],
-  );
-
-  const properties = boundModel?.properties ?? [];
-  const generatedCode = useMemo(() => generateViewModelCode(properties), [properties]);
-
-  const bindSelected = () => {
-    const controller = window.cardFireRive;
-    if (!controller || !selectedModel) return;
-    controller.bindViewModel(selectedModel, selectedInstance || undefined);
-    refresh();
-  };
-
-  const changeProperty = (name, value) => {
-    const controller = window.cardFireRive;
-    if (!controller) return;
-    try {
-      controller.setProperty(name, value);
-      setMessage("");
-      refresh();
-    } catch (error) {
-      setMessage(error.message);
-    }
-  };
-
-  const copyCode = async () => {
-    await navigator.clipboard.writeText(generatedCode);
-    setMessage("Copied code values");
-  };
-
-  const applyToCode = async () => {
-    try {
-      const response = await fetch("/__rive-dev/apply-values", {
-        method: "POST",
-        headers: {
-          "content-type": "application/json",
-        },
-        body: JSON.stringify({ properties }),
-      });
-      const result = await response.json();
-      if (!response.ok || !result.ok) {
-        throw new Error(result.error || "Could not update code values");
-      }
-      setMessage(`Applied ${result.count} values to code`);
-    } catch (error) {
-      setMessage(`${error.message}. Is Vite dev server running?`);
-    }
-  };
-
-  if (hidden) {
-    return (
-      <button className="rive-dev-tab" type="button" onClick={() => setHidden(false)}>
-        Rive VM
-      </button>
-    );
-  }
-
-  return (
-    <aside className="rive-dev-panel" aria-label="Rive view model editor" data-lenis-prevent>
-      <div className="rive-dev-header">
-        <div>
-          <strong>Rive VM</strong>
-          <span>{ready ? "Live" : "Waiting"}</span>
-        </div>
-        <button type="button" onClick={() => setHidden(true)} aria-label="Hide Rive VM panel">
-          Hide
-        </button>
-      </div>
-
-      {!ready ? (
-        <p className="rive-dev-note">Waiting for the Rive file to load.</p>
-      ) : viewModels.length === 0 ? (
-        <p className="rive-dev-note">No view models found in this Rive file.</p>
-      ) : (
-        <>
-          <div className="rive-dev-row">
-            <label htmlFor="rive-dev-model">Model</label>
-            <select
-              id="rive-dev-model"
-              value={selectedModel}
-              onChange={(event) => setSelectedModel(event.target.value)}
-            >
-              {viewModels.map((model) => (
-                <option key={model.name} value={model.name}>
-                  {model.name}
-                </option>
-              ))}
-            </select>
-          </div>
-
-          <div className="rive-dev-row">
-            <label htmlFor="rive-dev-instance">Instance</label>
-            <select
-              id="rive-dev-instance"
-              value={selectedInstance}
-              onChange={(event) => setSelectedInstance(event.target.value)}
-            >
-              {(currentModel?.instanceNames ?? []).map((name) => (
-                <option key={name} value={name}>
-                  {name}
-                </option>
-              ))}
-            </select>
-          </div>
-
-          <button className="rive-dev-action" type="button" onClick={bindSelected}>
-            Bind selected
-          </button>
-
-          <div className="rive-dev-controls">
-            {properties.map((property) => (
-              <RivePropertyControl
-                key={property.name}
-                property={property}
-                onChange={changeProperty}
-                onRefresh={refresh}
-              />
-            ))}
-          </div>
-
-          <div className="rive-dev-code">
-            <div className="rive-dev-code-head">
-              <span>Code values</span>
-              <div className="rive-dev-code-actions">
-                <button type="button" onClick={applyToCode}>
-                  Apply to code
-                </button>
-                <button type="button" onClick={copyCode}>
-                  Copy
-                </button>
-              </div>
-            </div>
-            <pre>{generatedCode || "// No editable properties"}</pre>
-          </div>
-        </>
-      )}
-
-      {message ? <p className="rive-dev-message">{message}</p> : null}
-    </aside>
-  );
-}
-
-function InstagramIcon() {
-  return (
-    <svg viewBox="0 0 20 20" aria-hidden="true" className="icon outline-icon">
-      <rect x="2.5" y="2.5" width="15" height="15" rx="4.25" />
-      <circle cx="10" cy="10" r="3.5" />
-      <circle cx="14.4" cy="5.8" r="0.8" fill="currentColor" stroke="none" />
-    </svg>
-  );
-}
-
 function XIcon() {
   return (
-    <svg viewBox="0 0 19 17" aria-hidden="true" className="icon">
+    <svg viewBox="0 0 24 24" aria-hidden="true" className="icon">
+      {/* Thick hollow diagonal (top-left to bottom-right)... */}
       <path
         fill="currentColor"
-        d="M14.64 0h2.9l-6.34 7.24 7.46 9.86h-5.84l-4.57-5.98-5.23 5.98H.12l6.78-7.75L-.25 0h5.99l4.13 5.46L14.64 0Zm-1.02 15.36h1.61L4.86 1.65H3.13l10.49 13.71Z"
+        fillRule="evenodd"
+        d="M3 3h5.6L21 21h-5.6L3 3Zm2.7 1.4 10.4 15.2h2.2L7.9 4.4H5.7Z"
+      />
+      {/* ...crossed by a thin diagonal that breaks around it. */}
+      <path
+        fill="none"
+        stroke="currentColor"
+        strokeWidth="1.7"
+        strokeLinecap="round"
+        d="M20.2 3.2 13.7 10.5M10.3 13.5 3.8 20.8"
       />
     </svg>
   );
@@ -637,16 +316,24 @@ function XIcon() {
 
 function LinkedinIcon() {
   return (
-    <svg viewBox="0 0 20 20" aria-hidden="true" className="icon">
+    <svg viewBox="0 0 24 24" aria-hidden="true" className="icon">
+      <circle cx="5.2" cy="5.3" r="2.1" fill="currentColor" />
+      <rect x="3.4" y="9" width="3.6" height="11.5" rx="0.4" fill="currentColor" />
       <path
         fill="currentColor"
-        d="M4.4 6.75H1.72V18h2.68V6.75ZM3.06 1.5C2.2 1.5 1.5 2.2 1.5 3.06s.7 1.56 1.56 1.56 1.56-.7 1.56-1.56S3.92 1.5 3.06 1.5ZM18.5 11.8c0-3.48-1.86-5.1-4.34-5.1-2 0-2.9 1.1-3.4 1.88V6.75H8.08V18h2.68v-5.56c0-1.49.28-2.93 2.13-2.93 1.82 0 1.84 1.7 1.84 3.02V18h2.68v-6.2h1.09Z"
+        d="M9.8 9h3.4v1.7c.6-1.1 1.9-2 3.8-2 3.2 0 4 2.1 4 5v6.8h-3.6v-6c0-1.5-.3-2.8-1.9-2.8s-2.1 1.2-2.1 2.8v6H9.8V9Z"
       />
     </svg>
   );
 }
 
-function RiveCanvas() {
+// View model number on the hero tree that follows the section-1 scroll.
+const TREE_COLOR_PROPERTY = "tree-color";
+// Intro for the hero frame: the view model's "hight" number starts at `from`
+// and eases down to its saved value (rive-values.js) while the text reveals.
+const HERO_HEIGHT_INTRO = { property: "hight", from: 1, duration: 1600, delay: 300 };
+
+function RiveCanvas({ onReady }) {
   const canvasRef = useRef(null);
 
   useEffect(() => {
@@ -656,14 +343,17 @@ function RiveCanvas() {
     let riveInstance;
     let observer;
     let visibilityCleanup;
+    let readyFrame = 0;
+    // Keep content available if the engine cannot initialize or the request hangs.
+    const readyFallback = window.setTimeout(() => onReady(true), 3000);
 
     const sizeCanvas = () => {
-      riveInstance?.resizeDrawingSurfaceToCanvas(getCanvasRenderRatio());
+      resizeRiveCanvas(riveInstance, canvas, RIVE_HERO_MAX_DPR);
     };
 
     sizeCanvas();
     riveInstance = new Rive({
-      src: "/card_fire_fixed.riv",
+      src: "/portfolio-tree.riv",
       canvas,
       artboard: "main",
       stateMachines: "State Machine 1",
@@ -674,8 +364,7 @@ function RiveCanvas() {
       }),
       onLoad: () => {
         sizeCanvas();
-        riveInstance.resizeDrawingSurfaceToCanvas(getCanvasRenderRatio());
-        setRivePlayback(riveInstance, isElementVisibleInViewport(canvas) && !document.hidden);
+        setRivePlayback(riveInstance, isElementVisibleInViewport(canvas) && !isPageAsleep());
 
         const controller = createRiveController(riveInstance);
         if (riveInstance.viewModelCount > 0) {
@@ -684,92 +373,158 @@ function RiveCanvas() {
         }
         window.cardFireRive = controller;
         window.dispatchEvent(new CustomEvent("card-fire-rive-ready"));
+        connectTreeColorToScroll();
+        playHeightIntro();
+        // Once the first frames are on screen, fade the canvas in and retire
+        // the poster (see .rive-layer in styles.css).
+        readyFrame = requestAnimationFrame(() => {
+          readyFrame = requestAnimationFrame(() => {
+            canvas.parentElement?.classList.add("is-rive-ready");
+            window.clearTimeout(readyFallback);
+            onReady(true);
+          });
+        });
+      },
+      onLoadError: (error) => {
+        console.error("Failed to load the hero Rive", error);
+        window.clearTimeout(readyFallback);
+        onReady(true);
       },
     });
+
+    // Ease "hight" from its intro value to its saved resting value.
+    let heightFrame = 0;
+    const playHeightIntro = () => {
+      const property = riveInstance.viewModelInstance?.number(HERO_HEIGHT_INTRO.property) ?? null;
+      if (!property) {
+        console.warn(`Rive: number property "${HERO_HEIGHT_INTRO.property}" not found on the bound view model`);
+        return;
+      }
+      const target = property.value;
+      if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) return;
+
+      const { from, duration, delay } = HERO_HEIGHT_INTRO;
+      property.value = from;
+      const startTime = performance.now() + delay;
+      const step = (now) => {
+        const t = clampValue((now - startTime) / duration, 0, 1);
+        // Ease in and out: a gentle start, fastest in the middle, soft landing.
+        const eased = t < 0.5 ? 4 * t ** 3 : 1 - (-2 * t + 2) ** 3 / 2;
+        property.value = from + (target - from) * eased;
+        heightFrame = t < 1 ? requestAnimationFrame(step) : 0;
+      };
+      heightFrame = requestAnimationFrame(step);
+    };
+
+    // Drive the view model's "tree-color" number (0-100) from the section-1
+    // scroll: 0 at the start of the hero scroll, 100 at the end (the same
+    // progress that shrinks the hero).
+    let treeColorProperty = null;
+    let disconnectTreeColor = () => {};
+    const scrollWrapper = canvas.closest(".section-1-scroll");
+    const connectTreeColorToScroll = () => {
+      treeColorProperty = riveInstance.viewModelInstance?.number(TREE_COLOR_PROPERTY) ?? null;
+      if (!treeColorProperty) {
+        console.warn(`Rive: number property "${TREE_COLOR_PROPERTY}" not found on the bound view model`);
+        return;
+      }
+      let previousValue;
+      disconnectTreeColor = observeScrollProgress(scrollWrapper, (progress) => {
+        const value = Math.round(progress * 1000) / 10;
+        if (value === previousValue) return;
+        previousValue = value;
+        treeColorProperty.value = value;
+      });
+    };
 
     observer = new ResizeObserver(sizeCanvas);
     observer.observe(canvas);
     visibilityCleanup = observeRiveVisibility(canvas, () => riveInstance);
+    window.addEventListener(RIVE_QUALITY_EVENT, sizeCanvas);
+    // The tree always draws at HERO_RIVE_FPS: its motion is slow, so 30fps
+    // looks the same at half the work. (A cap holds for every Rive while
+    // it's set, so it's only set while the tree is on screen.)
+    const capObserver = new IntersectionObserver(([entry]) => {
+      setRiveFrameCap("hero", entry?.isIntersecting ? HERO_RIVE_FPS : null);
+    });
+    capObserver.observe(canvas);
 
     return () => {
+      capObserver.disconnect();
+      setRiveFrameCap("hero", null);
+      window.clearTimeout(readyFallback);
+      if (readyFrame) cancelAnimationFrame(readyFrame);
       observer?.disconnect();
+      window.removeEventListener(RIVE_QUALITY_EVENT, sizeCanvas);
       visibilityCleanup?.();
+      disconnectTreeColor();
+      if (heightFrame) cancelAnimationFrame(heightFrame);
       if (window.cardFireRive?.rive === riveInstance) {
         delete window.cardFireRive;
       }
       riveInstance?.cleanup();
     };
-  }, []);
+  }, [onReady]);
 
   return <canvas ref={canvasRef} />;
 }
 
-const DEFAULT_VINE_GLOBAL_COLORS = {
-  vineColor: "#496E2F",
-  leafStrokeColor: "#496E2F",
-};
 const LEAF_FILL_COLOR = "#8BAF58";
 
+// Settings every vine shares; an entry in VINE_CONFIGS (src/vine-values.js)
+// only lists what is its own, and can override any of these.
 const DEFAULT_VINE_CONFIG = {
-  id: "vine-1",
-  label: "Right vine",
-  fromMode: "selector",
+  // What the vine hangs between: a spot on each element, as a share of its
+  // width (X) and height (Y).
   fromSelector: ".copy-card",
   fromX: 1,
-  fromY: 0.48,
-  fromAttach: 100,
-  toMode: "viewport",
-  toSelector: "",
+  fromY: 0.5,
+  toSelector: ".center-content",
   toX: 1.08,
-  toY: 0.36,
-  toAttach: 100,
-  points: 24,
+  toY: 0.4,
+  // The rope: number of points, tightening passes and strength, weight, how
+  // hard the pointer pushes it, and how deep it hangs when first created.
+  points: 20,
   iterations: 7,
-  stiffness: 0.92,
+  stiffness: 0.75,
+  gravity: 2,
+  pointerStrength: 10,
   sag: 0.42,
-  gravity: 0.42,
-  wind: 0,
-  pointerStrength: 1,
-  thickness: 7,
-  leaves: 6,
+  thickness: 5,
+  // Leaves and flowers: how many, how big, along which stretch of the vine
+  // (0 = card end, 1 = far end), and how unevenly spaced.
+  leaves: 4,
   leafSize: 24,
-  leafStart: 0.12,
-  leafEnd: 0.88,
+  leafStart: 0,
+  leafEnd: 0.9,
   leafJitter: 0.08,
-  leafOffset: 0,
   leafAngle: 68,
-  leafAttach: 0,
-  flowers: 0,
+  flowers: 1,
   flowerSize: 23,
-  flowerStart: 0.2,
+  flowerStart: 0,
   flowerEnd: 0.8,
   flowerJitter: 0.06,
-  flowerOffset: 0,
-  flowerAngle: 0,
+  // The vine only runs while this much of this element is on screen.
   triggerSelector: ".center-content",
   triggerThreshold: 0.01,
   seed: 1201,
-  color: "#58ad8c",
 };
 
-function normalizeHexColor(value, fallback) {
-  return /^#[0-9a-f]{6}$/i.test(value || "") ? value : fallback;
-}
+// Vines are desktop-only: phones skip them entirely (no drawing, no physics).
+const VINES_HIDDEN_MEDIA = "(max-width: 600px)";
 
-function normalizeVineColors(colors = {}) {
-  return {
-    vineColor: normalizeHexColor(colors.vineColor, DEFAULT_VINE_GLOBAL_COLORS.vineColor),
-    leafStrokeColor: normalizeHexColor(colors.leafStrokeColor, DEFAULT_VINE_GLOBAL_COLORS.leafStrokeColor),
-  };
-}
-
-function normalizeVineConfig(config, index = 0) {
-  return {
-    ...DEFAULT_VINE_CONFIG,
-    ...config,
-    id: config?.id || `vine-${index + 1}`,
-    label: config?.label || `Vine ${index + 1}`,
-  };
+function useMediaQuery(query) {
+  const [matches, setMatches] = useState(() =>
+    typeof window === "undefined" ? false : window.matchMedia(query).matches,
+  );
+  useEffect(() => {
+    const media = window.matchMedia(query);
+    const update = () => setMatches(media.matches);
+    update();
+    media.addEventListener("change", update);
+    return () => media.removeEventListener("change", update);
+  }, [query]);
+  return matches;
 }
 
 function clampValue(value, min, max) {
@@ -779,216 +534,6 @@ function clampValue(value, min, max) {
 function readNumber(value, fallback) {
   const nextValue = Number.parseFloat(value);
   return Number.isNaN(nextValue) ? fallback : nextValue;
-}
-
-function normalizeSliceConfig(config = BORDER_SLICE_CONFIG) {
-  const sourceWidth = Math.max(1, readNumber(config.sourceWidth, 470));
-  const sourceHeight = Math.max(1, readNumber(config.sourceHeight, 812));
-  const width = Math.max(1, readNumber(config.width, sourceWidth));
-  const height = Math.max(1, readNumber(config.height, sourceHeight));
-  const legacyXGuides = [
-    readNumber(config.sliceLeft, 145),
-    sourceWidth - readNumber(config.sliceRight, 58),
-  ];
-  const legacyYGuides = [
-    readNumber(config.sliceTop, 67),
-    sourceHeight - readNumber(config.sliceBottom, 82),
-  ];
-  const xGuides = normalizeSliceGuides(config.xGuides || legacyXGuides, sourceWidth);
-  const yGuides = normalizeSliceGuides(config.yGuides || legacyYGuides, sourceHeight);
-
-  return {
-    source: config.source || "/borders-top-right.svg",
-    sourceWidth,
-    sourceHeight,
-    width,
-    height,
-    top: readNumber(config.top, 0),
-    left: readNumber(config.left, 0),
-    right: readNumber(config.right, 0),
-    bottom: readNumber(config.bottom, 0),
-    horizontalConstraint: ["left", "right", "center", "stretch"].includes(config.horizontalConstraint)
-      ? config.horizontalConstraint
-      : "right",
-    verticalConstraint: ["top", "bottom", "center", "stretch"].includes(config.verticalConstraint)
-      ? config.verticalConstraint
-      : "top",
-    xGuides,
-    yGuides,
-    columnModes: normalizeSliceModes(config.columnModes, xGuides.length + 1),
-    rowModes: normalizeSliceModes(config.rowModes, yGuides.length + 1),
-    breakpoints: normalizeSliceBreakpoints(config.breakpoints, sourceWidth, sourceHeight, xGuides, yGuides, config.columnModes, config.rowModes),
-    showGuides: Boolean(config.showGuides),
-  };
-}
-
-function normalizeSliceBreakpoint(
-  breakpoint,
-  index,
-  sourceWidth,
-  sourceHeight,
-  fallbackXGuides,
-  fallbackYGuides,
-  fallbackColumnModes,
-  fallbackRowModes,
-) {
-  const maxWidth = Math.round(clampValue(readNumber(breakpoint?.maxWidth, index === 0 ? 700 : 360), 1, 10000));
-  const xGuides = normalizeSliceGuides(breakpoint?.xGuides || fallbackXGuides, sourceWidth);
-  const yGuides = normalizeSliceGuides(breakpoint?.yGuides || fallbackYGuides, sourceHeight);
-
-  return {
-    id: breakpoint?.id || `slice-bp-${maxWidth}-${index + 1}`,
-    label: breakpoint?.label || `<= ${maxWidth}px`,
-    maxWidth,
-    xGuides,
-    yGuides,
-    columnModes: normalizeSliceModes(breakpoint?.columnModes || fallbackColumnModes, xGuides.length + 1),
-    rowModes: normalizeSliceModes(breakpoint?.rowModes || fallbackRowModes, yGuides.length + 1),
-  };
-}
-
-function normalizeSliceBreakpoints(
-  breakpoints,
-  sourceWidth,
-  sourceHeight,
-  fallbackXGuides,
-  fallbackYGuides,
-  fallbackColumnModes,
-  fallbackRowModes,
-) {
-  return (Array.isArray(breakpoints) ? breakpoints : [])
-    .map((breakpoint, index) =>
-      normalizeSliceBreakpoint(
-        breakpoint,
-        index,
-        sourceWidth,
-        sourceHeight,
-        fallbackXGuides,
-        fallbackYGuides,
-        fallbackColumnModes,
-        fallbackRowModes,
-      ),
-    )
-    .sort((a, b) => b.maxWidth - a.maxWidth);
-}
-
-function getSliceVariantForWidth(config, viewportWidth, editBreakpointId = "base") {
-  const normalized = normalizeSliceConfig(config);
-  if (editBreakpointId !== "base") {
-    const selectedBreakpoint = normalized.breakpoints.find((breakpoint) => breakpoint.id === editBreakpointId);
-    if (selectedBreakpoint) {
-      return {
-        ...normalized,
-        xGuides: selectedBreakpoint.xGuides,
-        yGuides: selectedBreakpoint.yGuides,
-        columnModes: selectedBreakpoint.columnModes,
-        rowModes: selectedBreakpoint.rowModes,
-      };
-    }
-  }
-
-  const matchingBreakpoint = normalized.breakpoints
-    .slice()
-    .sort((a, b) => a.maxWidth - b.maxWidth)
-    .find((breakpoint) => viewportWidth <= breakpoint.maxWidth);
-
-  return matchingBreakpoint
-    ? {
-        ...normalized,
-        xGuides: matchingBreakpoint.xGuides,
-        yGuides: matchingBreakpoint.yGuides,
-        columnModes: matchingBreakpoint.columnModes,
-        rowModes: matchingBreakpoint.rowModes,
-      }
-    : normalized;
-}
-
-function updateSliceVariant(config, breakpointId, patch) {
-  const normalized = normalizeSliceConfig(config);
-  if (breakpointId === "base") {
-    return normalizeSliceConfig({ ...normalized, ...patch });
-  }
-
-  return normalizeSliceConfig({
-    ...normalized,
-    breakpoints: normalized.breakpoints.map((breakpoint) =>
-      breakpoint.id === breakpointId ? { ...breakpoint, ...patch } : breakpoint,
-    ),
-  });
-}
-
-function normalizeSliceGuides(guides, size) {
-  return [...new Set((Array.isArray(guides) ? guides : [])
-    .map((guide) => Math.round(clampValue(readNumber(guide, 0), 1, size - 1)))
-    .filter((guide) => guide > 0 && guide < size))]
-    .sort((a, b) => a - b);
-}
-
-function normalizeSliceModes(modes, count) {
-  const allowedModes = new Set(["fixed", "stretch", "repeat"]);
-  return Array.from({ length: count }, (_, index) => {
-    const mode = Array.isArray(modes) ? modes[index] : undefined;
-    return allowedModes.has(mode) ? mode : index === 0 || index === count - 1 ? "fixed" : "stretch";
-  });
-}
-
-function buildSliceRanges(guides, size) {
-  const points = [0, ...guides, size];
-  return points.slice(0, -1).map((start, index) => ({
-    start,
-    size: Math.max(1, points[index + 1] - start),
-  }));
-}
-
-function distributeSliceRanges(sourceRanges, modes, targetSize) {
-  const flexibleModes = new Set(["stretch", "repeat"]);
-  const fixedSize = sourceRanges.reduce(
-    (total, range, index) => total + (flexibleModes.has(modes[index]) ? 0 : range.size),
-    0,
-  );
-  const flexibleRanges = sourceRanges.filter((_, index) => flexibleModes.has(modes[index]));
-  const flexibleSourceTotal = flexibleRanges.reduce((total, range) => total + range.size, 0);
-  const flexibleTargetTotal = Math.max(1, targetSize - fixedSize);
-  let cursor = 0;
-
-  return sourceRanges.map((range, index) => {
-    const mode = modes[index];
-    const size =
-      flexibleModes.has(mode)
-        ? Math.max(1, (range.size / Math.max(1, flexibleSourceTotal || flexibleRanges.length)) * flexibleTargetTotal)
-        : range.size;
-    const destination = { start: cursor, size };
-    cursor += size;
-    return destination;
-  });
-}
-
-function getSlicePositionStyle(config) {
-  const style = {};
-
-  if (config.verticalConstraint === "bottom") {
-    style.bottom = `${config.bottom}px`;
-  } else if (config.verticalConstraint === "center") {
-    style.top = "50%";
-    style.transform = "translateY(-50%)";
-  } else if (config.verticalConstraint === "stretch") {
-    style.top = `${config.top}px`;
-  } else {
-    style.top = `${config.top}px`;
-  }
-
-  if (config.horizontalConstraint === "left") {
-    style.left = `${config.left}px`;
-  } else if (config.horizontalConstraint === "center") {
-    style.left = "50%";
-    style.transform = `${style.transform ? `${style.transform} ` : ""}translateX(-50%)`;
-  } else if (config.horizontalConstraint === "stretch") {
-    style.left = `${config.left}px`;
-  } else {
-    style.right = `${config.right}px`;
-  }
-
-  return style;
 }
 
 function formatScrubNumber(value, step = 1) {
@@ -1013,38 +558,207 @@ function clampPanelPosition(position) {
   };
 }
 
-function LenisSmoothScroll() {
-  const frameRef = useRef(0);
-
+// Smooth scrolling. Native scrolling would leave the scroll-linked hero and
+// book (driven from JS) a frame behind the page, and Chrome on a Mac doesn't
+// animate mouse-wheel steps at all; Lenis moves the page and the effects in
+// the same frame.
+// Whether lite mode is on (src/performance-mode.js), as React state.
+function useLiteMode() {
+  const [lite, setLite] = useState(isLiteMode);
   useEffect(() => {
-    if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) {
+    setLite(isLiteMode());
+    return onLiteModeChange(setLite);
+  }, []);
+  return lite;
+}
+
+// Smooth scrolling, except in lite mode: Lenis scrolls from script, every
+// frame on the main thread, so a struggling device stutters; the browser's
+// own scrolling runs on the compositor and stays smooth.
+function LenisSmoothScroll() {
+  const lite = useLiteMode();
+  useEffect(() => {
+    if (lite || window.matchMedia("(prefers-reduced-motion: reduce)").matches) {
       return undefined;
     }
 
     const lenis = new Lenis({
-      lerp: 0.085,
+      // How quickly the page catches up with the wheel/trackpad each frame:
+      // lower is floatier but feels laggy (the page keeps gliding after the
+      // fingers stop); 0.1 is Lenis's default.
+      lerp: 0.14,
       smoothWheel: true,
       syncTouch: true,
-      wheelMultiplier: 1,
-      touchMultiplier: 1,
     });
 
+    // Only tick Lenis while it is easing a smooth scroll. An always-on loop
+    // would wake the main thread every frame even when the page sits still.
+    let frame = 0;
     const raf = (time) => {
       lenis.raf(time);
-      frameRef.current = requestAnimationFrame(raf);
+      frame = lenis.isScrolling === "smooth" ? requestAnimationFrame(raf) : 0;
     };
-    frameRef.current = requestAnimationFrame(raf);
+    const wake = () => {
+      if (frame) return;
+      // Forget the last frame time so the first frame after a rest does not
+      // see a huge time step and jump straight to the target.
+      lenis.time = 0;
+      frame = requestAnimationFrame(raf);
+    };
+    const offVirtualScroll = lenis.on("virtual-scroll", wake);
+    wake();
 
     return () => {
-      if (frameRef.current) {
-        cancelAnimationFrame(frameRef.current);
-        frameRef.current = 0;
-      }
+      offVirtualScroll?.();
+      if (frame) cancelAnimationFrame(frame);
       lenis.destroy();
     };
-  }, []);
+  }, [lite]);
 
   return null;
+}
+
+// Share one progress sample between the hero's CSS, Rive tree, and vines.
+// The wrapper stays in document flow: measure its geometry on resize, then
+// scroll frames need only the scroll offset, without another layout query.
+const scrollProgressTrackers = new WeakMap();
+
+function observeScrollProgress(wrapper, onProgress) {
+  if (!wrapper) return () => {};
+  let tracker = scrollProgressTrackers.get(wrapper);
+  if (!tracker) {
+    const listeners = new Set();
+    let frame = 0;
+    let geometryDirty = true;
+    let top = 0;
+    let distance = 1;
+    tracker = { progress: undefined, listeners };
+    const motionPreference = window.matchMedia("(prefers-reduced-motion: reduce)");
+    const update = () => {
+      frame = 0;
+      const scroll = window.scrollY;
+      if (geometryDirty) {
+        const rect = wrapper.getBoundingClientRect();
+        top = rect.top + scroll;
+        distance = Math.max(1, rect.height - window.innerHeight);
+        geometryDirty = false;
+      }
+      const progress = motionPreference.matches
+        ? 0
+        : Number(clampValue((scroll - top) / distance, 0, 1).toFixed(4));
+      if (progress === tracker.progress) return;
+      tracker.progress = progress;
+      listeners.forEach((listener) => listener(progress));
+    };
+    const requestUpdate = () => {
+      if (!frame) frame = requestAnimationFrame(update);
+    };
+    const invalidateGeometry = () => {
+      geometryDirty = true;
+      requestUpdate();
+    };
+    const observer = new ResizeObserver(invalidateGeometry);
+    observer.observe(wrapper);
+    motionPreference.addEventListener("change", requestUpdate);
+    window.addEventListener("scroll", requestUpdate, { passive: true });
+    window.addEventListener("resize", invalidateGeometry);
+    tracker.disconnect = () => {
+      if (frame) cancelAnimationFrame(frame);
+      observer.disconnect();
+      motionPreference.removeEventListener("change", requestUpdate);
+      window.removeEventListener("scroll", requestUpdate);
+      window.removeEventListener("resize", invalidateGeometry);
+    };
+    scrollProgressTrackers.set(wrapper, tracker);
+    update();
+  }
+  tracker.listeners.add(onProgress);
+  onProgress(tracker.progress);
+  return () => {
+    tracker.listeners.delete(onProgress);
+    if (tracker.listeners.size === 0) {
+      tracker.disconnect();
+      scrollProgressTrackers.delete(wrapper);
+    }
+  };
+}
+
+// Writes the scroll progress of `wrapperRef` as a CSS custom property onto
+// the elements inside it that match `targetSelector`. The property is
+// registered as non-inherited (styles.css), so only those elements restyle on
+// a scroll frame, not everything inside the wrapper.
+// `step` (optional) rounds the value, so the targets only change (and
+// repaint) once per step instead of on every scroll frame.
+function useScrollProgress(wrapperRef, property, reducedMotionValue, targetSelector, step = 0) {
+  useEffect(() => {
+    const wrapper = wrapperRef.current;
+    if (!wrapper) return undefined;
+    const targets = targetSelector ? [...wrapper.querySelectorAll(targetSelector)] : [wrapper];
+    const motionPreference = window.matchMedia("(prefers-reduced-motion: reduce)");
+    let written;
+    return observeScrollProgress(wrapper, (progress) => {
+      let value = motionPreference.matches ? reducedMotionValue : progress;
+      if (step && typeof value === "number") value = Number((Math.round(value / step) * step).toFixed(4));
+      if (value === written) return;
+      written = value;
+      targets.forEach((target) => target.style.setProperty(property, String(value)));
+    });
+  }, [wrapperRef, property, reducedMotionValue, targetSelector, step]);
+}
+
+// Hero subtitle: each word is its own span so CSS can fade it up out of a
+// blur, one word after another (see .reveal-blur-word).
+function RevealSubtitle({ text }) {
+  const words = text.trim().split(/\s+/);
+  return (
+    <p className="reveal-subtitle">
+      {words.map((word, index) => (
+        <React.Fragment key={`${word}-${index}`}>
+          <span className="reveal-blur-word" style={{ "--word-index": index }}>
+            {word}
+          </span>
+          {index < words.length - 1 ? " " : null}
+        </React.Fragment>
+      ))}
+    </p>
+  );
+}
+
+// Hero title with a word-by-word reveal: each word is its own span so CSS can
+// sweep a gradient across it, one word after another (see .reveal-word).
+function RevealTitle({ text }) {
+  const words = text.trim().split(/\s+/);
+  return (
+    <h1 className="reveal-title">
+      {words.map((word, index) => (
+        <React.Fragment key={`${word}-${index}`}>
+          <span className="reveal-word" style={{ "--word-index": index }}>
+            {word}
+          </span>
+          {index < words.length - 1 ? " " : null}
+        </React.Fragment>
+      ))}
+    </h1>
+  );
+}
+
+// Giant "我希望" behind the hero. The glyphs and their progressive blur are
+// baked into public/hero-backdrop.webp (drawing them live as blurred text was
+// slowing the whole hero down). While it is revealed, the image is used as a
+// mask over a sliding gradient (see .hero-backdrop-reveal); once that has
+// played, only the plain image is left.
+function HeroBackdropText() {
+  const [revealing, setRevealing] = useState(
+    () => !window.matchMedia("(prefers-reduced-motion: reduce)").matches,
+  );
+  return (
+    <div className={revealing ? "hero-backdrop-text is-revealing" : "hero-backdrop-text"} aria-hidden="true">
+      <img src={`${import.meta.env.BASE_URL}hero-backdrop.webp`} alt="" decoding="sync" draggable="false" />
+      {revealing ? (
+        <span className="hero-backdrop-reveal" onAnimationEnd={() => setRevealing(false)} />
+      ) : null}
+    </div>
+  );
 }
 
 function seededNoise(seed, index) {
@@ -1052,52 +766,58 @@ function seededNoise(seed, index) {
   return x - Math.floor(x);
 }
 
-function resolveVineAnchor(config, prefix, container) {
-  const mode = config[`${prefix}Mode`];
-  const selector = config[`${prefix}Selector`];
-  const x = config[`${prefix}X`];
-  const y = config[`${prefix}Y`];
-  const containerRect = container.getBoundingClientRect();
-
-  if (mode === "selector" && selector) {
-    const element = document.querySelector(selector);
-    if (element) {
-      const rect = element.getBoundingClientRect();
-      return {
-        x: rect.left + rect.width * x - containerRect.left,
-        y: rect.top + rect.height * y - containerRect.top,
-      };
-    }
-  }
-
+// Where one end of a vine hangs ("from" or "to"), in the vine layer's own
+// coordinates: a spot on the element named by that end's selector, given as
+// a share of the element's width and height (0-1, and beyond to reach past
+// its edges).
+// A fresh snapshot per vine frame, collected before changing any SVG/style.
+// All vines sharing an anchor reuse the same rect and container dimensions.
+function createVineFrameGeometry(container) {
+  const rects = new Map();
+  const elements = new Map();
+  const measure = (element) => {
+    if (!rects.has(element)) rects.set(element, element.getBoundingClientRect());
+    return rects.get(element);
+  };
+  const select = (selector) => {
+    if (!elements.has(selector)) elements.set(selector, document.querySelector(selector));
+    return elements.get(selector);
+  };
   return {
-    x: window.innerWidth * x - containerRect.left,
-    y: window.innerHeight * y - containerRect.top,
+    measure,
+    select,
+    containerRect: measure(container),
+    width: container.clientWidth,
+    height: container.clientHeight,
   };
 }
 
-function blendVineAnchor(restAnchor, liveAnchor, strength) {
-  const amount = clampValue(strength / 100, 0, 1);
+function resolveVineAnchor(config, prefix, container, geometry) {
+  const { containerRect, width, height, measure, select } = geometry;
+  // Rects include ancestor transforms; convert to unscaled vine coordinates.
+  const scaleX = width ? containerRect.width / width : 1;
+  const scaleY = height ? containerRect.height / height : 1;
+  const rect = measure(select(config[`${prefix}Selector`]) ?? container);
   return {
-    x: restAnchor.x + (liveAnchor.x - restAnchor.x) * amount,
-    y: restAnchor.y + (liveAnchor.y - restAnchor.y) * amount,
+    x: (rect.left + rect.width * config[`${prefix}X`] - containerRect.left) / scaleX,
+    y: (rect.top + rect.height * config[`${prefix}Y`] - containerRect.top) / scaleY,
   };
 }
 
-function getElementVisibilityRatio(element) {
+function getElementVisibilityRatio(element, geometry) {
   if (!element) return 1;
-  const rect = element.getBoundingClientRect();
+  const rect = geometry.measure(element);
   const visibleWidth = Math.max(0, Math.min(rect.right, window.innerWidth) - Math.max(rect.left, 0));
   const visibleHeight = Math.max(0, Math.min(rect.bottom, window.innerHeight) - Math.max(rect.top, 0));
   const area = Math.max(1, rect.width * rect.height);
   return (visibleWidth * visibleHeight) / area;
 }
 
-function isVineTriggerActive(config) {
+function isVineTriggerActive(config, geometry) {
   if (!config.triggerSelector) return true;
-  const element = document.querySelector(config.triggerSelector);
+  const element = geometry.select(config.triggerSelector);
   if (!element) return true;
-  return getElementVisibilityRatio(element) >= config.triggerThreshold;
+  return getElementVisibilityRatio(element, geometry) >= config.triggerThreshold;
 }
 
 function createVineParticles(config, start, end) {
@@ -1127,6 +847,21 @@ function buildVinePath(points) {
   return `${path} L ${last.x.toFixed(2)} ${last.y.toFixed(2)}`;
 }
 
+// The simulated points are the control points of the stem's curve, so the
+// drawn line passes near them, not through them. This is the spot on the
+// drawn line that belongs to point `index` (the middle of its curve piece).
+function getVineCurvePoint(points, index) {
+  const point = points[index];
+  const before = points[index - 1];
+  const after = points[index + 1];
+  const from = index === 1 ? before : { x: (before.x + point.x) / 2, y: (before.y + point.y) / 2 };
+  const to = { x: (point.x + after.x) / 2, y: (point.y + after.y) / 2 };
+  return {
+    x: from.x * 0.25 + point.x * 0.5 + to.x * 0.25,
+    y: from.y * 0.25 + point.y * 0.5 + to.y * 0.25,
+  };
+}
+
 function buildVineLeaves(points, config) {
   const count = Math.round(config.leaves);
   if (points.length < 4 || count <= 0) return [];
@@ -1141,28 +876,23 @@ function buildVineLeaves(points, config) {
     const t = clampValue(start + baseT * range + jitter, 0.02, 0.98);
     const pointIndex = clampValue(Math.round(t * (points.length - 1)), 1, points.length - 2);
     const before = points[pointIndex - 1];
-    const point = points[pointIndex];
     const after = points[pointIndex + 1];
     let tangentAngle = Math.atan2(after.y - before.y, after.x - before.x);
     if (Math.cos(tangentAngle) < 0) {
       tangentAngle += Math.PI;
     }
-    const tangentX = Math.cos(tangentAngle);
-    const tangentY = Math.sin(tangentAngle);
-    const normalX = -tangentY;
-    const normalY = tangentX;
     const angle = (tangentAngle * 180) / Math.PI;
     const side = seededNoise(config.seed + 29, index) > 0.5 ? 1 : -1;
     const scale = 0.78 + seededNoise(config.seed + 71, index) * 0.38;
-    const size = config.leafSize * scale;
-    const attachOffset = config.leafAttach * size;
+    // The leaf is attached on the drawn line itself: its stalk end sits on
+    // the middle of the line and the leaf turns around that point.
+    const onLine = getVineCurvePoint(points, pointIndex);
     return {
       id: `${pointIndex}-${index}`,
-      x: point.x + normalX * config.leafOffset,
-      y: point.y + normalY * config.leafOffset,
+      x: onLine.x,
+      y: onLine.y,
       angle: angle + side * (config.leafAngle + seededNoise(config.seed + 113, index) * 10),
-      size,
-      attachOffset,
+      size: config.leafSize * scale,
     };
   });
 }
@@ -1181,45 +911,79 @@ function buildVineFlowers(points, config) {
     const t = clampValue(start + baseT * range + jitter, 0.02, 0.98);
     const pointIndex = clampValue(Math.round(t * (points.length - 1)), 1, points.length - 2);
     const before = points[pointIndex - 1];
-    const point = points[pointIndex];
     const after = points[pointIndex + 1];
     let tangentAngle = Math.atan2(after.y - before.y, after.x - before.x);
     if (Math.cos(tangentAngle) < 0) {
       tangentAngle += Math.PI;
     }
-    const normalX = -Math.sin(tangentAngle);
-    const normalY = Math.cos(tangentAngle);
     const scale = 0.86 + seededNoise(config.seed + 503, index) * 0.28;
-
+    // The flower stands on the drawn line, upright to it.
+    const onLine = getVineCurvePoint(points, pointIndex);
     return {
       id: `${pointIndex}-${index}`,
-      x: point.x + normalX * config.flowerOffset,
-      y: point.y + normalY * config.flowerOffset,
-      angle: (tangentAngle * 180) / Math.PI + config.flowerAngle,
+      x: onLine.x,
+      y: onLine.y,
+      angle: (tangentAngle * 180) / Math.PI,
       size: config.flowerSize * scale,
     };
   });
 }
 
-function areRenderedVinesSame(previousVines, nextVines) {
-  if (previousVines.length !== nextVines.length) return false;
-  return nextVines.every((vine, index) => previousVines[index] === vine);
+function vineLeafTransform(leaf) {
+  return `translate(${leaf.x.toFixed(2)} ${leaf.y.toFixed(2)}) rotate(${leaf.angle.toFixed(2)})`;
 }
 
-function ProceduralVines({ configs, colors = DEFAULT_VINE_GLOBAL_COLORS }) {
+function vineFlowerTransform(flower) {
+  return `translate(${flower.x.toFixed(2)} ${flower.y.toFixed(2)}) rotate(${flower.angle.toFixed(2)}) translate(${(-flower.size / 2).toFixed(2)} ${(-flower.size * (21 / 23)).toFixed(2)}) scale(${(flower.size / 23).toFixed(4)})`;
+}
+
+// Moves one vine's SVG elements to its latest simulated shape, straight on
+// the DOM. The <g> holds, in order: the stem, its leaves, its flowers (see
+// the JSX in ProceduralVines).
+function writeVineToDom(group, vine) {
+  if (!group) return;
+  const nodes = group.children;
+  nodes[0]?.setAttribute("d", vine.path);
+  vine.leaves.forEach((leaf, index) => {
+    nodes[1 + index]?.setAttribute("transform", vineLeafTransform(leaf));
+  });
+  vine.flowers.forEach((flower, index) => {
+    nodes[1 + vine.leaves.length + index]?.setAttribute("transform", vineFlowerTransform(flower));
+  });
+}
+
+function ProceduralVines({ configs, colors: vineColors, ready }) {
   const containerRef = useRef(null);
-  const vineColors = normalizeVineColors(colors);
   const pageVisibleRef = useRef(true);
   const pointerRef = useRef({ active: false, x: 0, y: 0 });
   const simulationRef = useRef(new Map());
+  // The latest simulated vines. React renders from this, but only re-renders
+  // when the set of vines being shown changes (structureRef); ordinary
+  // frames of motion are written straight onto the SVG elements instead (see
+  // writeVineToDom), which is much cheaper than a React render per frame.
   const renderedRef = useRef([]);
-  const [renderedVines, setRenderedVines] = useState([]);
+  const groupRefs = useRef(new Map());
+  // The vines are drawn on two layers, one for each side of the card, so each
+  // side can be slid as a whole while the page scrolls (see `frozen` below).
+  const sideRefs = useRef({ left: null, right: null });
+  const structureRef = useRef("");
+  const [, setStructureVersion] = useState(0);
+  // The intro sweep (a CSS mask animation); dropped once it has played so the
+  // mask doesn't have to be re-applied on every vine frame afterwards.
+  const [revealing, setRevealing] = useState(true);
+  // When the reveal gust starts (ms, performance.now clock); set once on mount.
+  const revealGustStartRef = useRef(null);
 
   useEffect(() => {
+    if (!ready) return undefined;
     let frameId;
     let idleTimeoutId;
     let lastTime = performance.now();
-    let wasPageVisible = document.visibilityState !== "hidden";
+    let physicsClock = 0;
+    let wasPageVisible = !isPageAsleep();
+    if (revealGustStartRef.current === null) {
+      revealGustStartRef.current = performance.now() + VINE_REVEAL_WIGGLE.delay;
+    }
 
     const scheduleUpdate = (delay = 0) => {
       if (delay > 0) {
@@ -1246,29 +1010,37 @@ function ProceduralVines({ configs, colors = DEFAULT_VINE_GLOBAL_COLORS }) {
       });
     };
 
+    // Asleep (src/page-sleep.js): the loop stops entirely (see update) and
+    // starts again on waking.
     const updatePageVisibility = () => {
-      const isPageVisible = document.visibilityState !== "hidden";
+      const isPageVisible = !isPageAsleep();
       pageVisibleRef.current = isPageVisible;
 
       if (isPageVisible && !wasPageVisible) {
         lastTime = performance.now();
         resetVineMotion();
+        cancelAnimationFrame(frameId);
+        window.clearTimeout(idleTimeoutId);
+        scheduleUpdate();
       }
 
       wasPageVisible = isPageVisible;
     };
 
     updatePageVisibility();
-    document.addEventListener("visibilitychange", updatePageVisibility);
+    const offPageSleep = onPageSleepChange(updatePageVisibility);
 
     const updatePointer = (event) => {
       const container = containerRef.current;
       if (!container) return;
       const rect = container.getBoundingClientRect();
+      const scaleX = container.clientWidth ? rect.width / container.clientWidth : 1;
+      const scaleY = container.clientHeight ? rect.height / container.clientHeight : 1;
       pointerRef.current = {
         active: true,
-        x: event.clientX - rect.left,
-        y: event.clientY - rect.top,
+        x: (event.clientX - rect.left) / scaleX,
+        y: (event.clientY - rect.top) / scaleY,
+        movedAt: performance.now(),
       };
     };
 
@@ -1279,6 +1051,72 @@ function ProceduralVines({ configs, colors = DEFAULT_VINE_GLOBAL_COLORS }) {
     window.addEventListener("pointermove", updatePointer, { passive: true });
     window.addEventListener("pointerleave", clearPointer);
 
+    // While the page is scrolling the vines sleep: no physics and no
+    // reshaping. The hero changes shape as it scrolls, which moves both the
+    // card the vines hang from and the edge they run to, so each side's layer
+    // is stretched and shifted to keep its vines' ends on both - a transform
+    // the browser can apply without repainting. Their colour still follows
+    // the scroll, in small steps (VINE_SCROLL_COLOR_STEP) so they are
+    // repainted a few dozen times instead of on every frame. Moving the
+    // pointer over a vine wakes just that vine until the scroll ends. When
+    // the scroll stops, all the vines wake up exactly where they are shown.
+    let scrolling = false;
+    let scrollTimer;
+    let frozen = null;
+    let colorMixRef = null;
+
+    // Off screen (the page scrolled past the hero) the vines stop entirely:
+    // no frames, no layout reads on scroll. Coming back wakes them.
+    let onScreen = true;
+    const screenObserver =
+      typeof IntersectionObserver === "undefined"
+        ? null
+        : new IntersectionObserver(([entry]) => {
+            const next = Boolean(entry?.isIntersecting);
+            if (next === onScreen) return;
+            onScreen = next;
+            if (onScreen) {
+              lastTime = performance.now();
+              resetVineMotion();
+              runNow();
+            }
+          });
+
+    const runNow = () => {
+      window.clearTimeout(idleTimeoutId);
+      cancelAnimationFrame(frameId);
+      frameId = requestAnimationFrame(update);
+    };
+    const sleepFor = (release) => {
+      scrolling = true;
+      window.clearTimeout(scrollTimer);
+      scrollTimer = window.setTimeout(() => {
+        scrolling = false;
+        runNow();
+      }, release);
+      runNow();
+    };
+    const onScroll = () => {
+      if (onScreen) sleepFor(VINE_SCROLL_SLEEP_RELEASE);
+    };
+    // Resizing the window moves the vines' ends in jumps, which, fed straight
+    // to the physics, throws the vines around. While a resize is going on,
+    // each vine is instead carried along with its two ends (see `resizing`
+    // in the update below): it stays a real, undistorted vine, just re-spanned.
+    let resizing = false;
+    let resizeTimer;
+    const onResize = () => {
+      resizing = true;
+      window.clearTimeout(resizeTimer);
+      resizeTimer = window.setTimeout(() => {
+        resizing = false;
+      }, VINE_RESIZE_CARRY_RELEASE);
+      runNow();
+    };
+    window.addEventListener("scroll", onScroll, { passive: true });
+    window.addEventListener("resize", onResize);
+    if (containerRef.current) screenObserver?.observe(containerRef.current);
+
     const update = (time) => {
       const container = containerRef.current;
       if (!container) {
@@ -1288,7 +1126,24 @@ function ProceduralVines({ configs, colors = DEFAULT_VINE_GLOBAL_COLORS }) {
 
       if (!pageVisibleRef.current) {
         lastTime = time;
-        scheduleUpdate(VINE_IDLE_FRAME_DELAY);
+        return;
+      }
+
+      // Colour follows the hero scroll, in steps (VINE_SCROLL_COLOR_STEP), so
+      // the vines are repainted a few dozen times over the scroll instead of
+      // on every frame.
+      {
+        const progress = scrollProgressTrackers.get(container.closest(".section-1-scroll"))?.progress ?? 0;
+        const colorMix = Math.round(((1 - progress) * 100) / VINE_SCROLL_COLOR_STEP) * VINE_SCROLL_COLOR_STEP;
+        if (colorMix !== colorMixRef) {
+          colorMixRef = colorMix;
+          container.style.setProperty("--vine-color-mix", `${colorMix}%`);
+        }
+      }
+
+      // Off screen: stop here; the screen observer restarts the loop.
+      if (!onScreen) {
+        lastTime = time;
         return;
       }
 
@@ -1298,23 +1153,149 @@ function ProceduralVines({ configs, colors = DEFAULT_VINE_GLOBAL_COLORS }) {
         resetVineMotion();
       }
 
-      const activeConfigs = configs.filter(isVineTriggerActive);
+      const geometry = createVineFrameGeometry(container);
+      const activeConfigs = configs.filter((config) => isVineTriggerActive(config, geometry));
       if (activeConfigs.length === 0) {
         lastTime = time;
         scheduleUpdate(VINE_IDLE_FRAME_DELAY);
         return;
       }
 
-      const nextRendered = activeConfigs.map((config) => {
-        const liveStart = resolveVineAnchor(config, "from", container);
-        const liveEnd = resolveVineAnchor(config, "to", container);
+      const anchors = new Map(activeConfigs.map((config) => [config.id, {
+        start: resolveVineAnchor(config, "from", container, geometry),
+        end: resolveVineAnchor(config, "to", container, geometry),
+      }]));
+
+      // A "fit" is a horizontal stretch plus a shift: x -> x * sx + tx,
+      // y -> y + ty. It is how a sleeping side is kept on the hero (below).
+      const noFit = { sx: 1, tx: 0, ty: 0 };
+      const applyFit = (fit, point) => ({ x: point.x * fit.sx + fit.tx, y: point.y + fit.ty });
+      const undoFit = (fit) => ({ sx: 1 / fit.sx, tx: -fit.tx / fit.sx, ty: -fit.ty });
+      // Rewrites a vine from the coordinates it was last drawn in (`baked`)
+      // into real ones, given its side's current fit - so it does not move
+      // on screen - and drops its old momentum.
+      const bakeFit = (simulation, fit) => {
+        const back = undoFit(simulation.baked ?? noFit);
+        const move = (point) => applyFit(fit, applyFit(back, point));
+        simulation.particles = simulation.particles.map((particle) => {
+          const moved = move(particle);
+          return { x: moved.x, y: moved.y, px: moved.x, py: moved.y };
+        });
+        simulation.start = move(simulation.start);
+        simulation.end = move(simulation.end);
+      };
+      const pointerNow = pointerRef.current;
+      const pointerMoving =
+        pointerNow.active && time - (pointerNow.movedAt ?? 0) < VINE_POINTER_AWAKE_TIME;
+
+      if (scrolling) {
+        if (!frozen) {
+          frozen = { left: noFit, right: noFit };
+          simulationRef.current.forEach((simulation) => {
+            // Where the vine's two ends were when the scroll began.
+            simulation.frozenStart = simulation.start;
+            simulation.frozenEnd = simulation.end;
+            simulation.baked = noFit;
+            simulation.awake = false;
+          });
+        }
+        // Fit each side's layer to the hero as it is now: stretched sideways
+        // and shifted so that both ends of its vines - at the card and at the
+        // hero's edge - land where they belong. (One fit per side, taken from
+        // its first vine; the others differ by a pixel or two, off screen.)
+        ["left", "right"].forEach((side) => {
+          const config = activeConfigs.find((item) => {
+            const simulation = simulationRef.current.get(item.id);
+            return simulation?.side === side && simulation.frozenStart;
+          });
+          if (!config) return;
+          const simulation = simulationRef.current.get(config.id);
+          const { start: liveStart, end: liveEnd } = anchors.get(config.id);
+          const span = simulation.frozenEnd.x - simulation.frozenStart.x;
+          const sx = Math.abs(span) > 1 ? clampValue((liveEnd.x - liveStart.x) / span, 0.5, 2) : 1;
+          const fit = {
+            sx,
+            tx: liveStart.x - simulation.frozenStart.x * sx,
+            ty: liveStart.y - simulation.frozenStart.y,
+          };
+          frozen[side] = fit;
+          const layer = sideRefs.current[side];
+          if (layer) {
+            layer.style.transform = `matrix(${fit.sx.toFixed(5)}, 0, 0, 1, ${fit.tx.toFixed(2)}, ${fit.ty.toFixed(2)})`;
+          }
+        });
+      } else if (frozen) {
+        // The scroll stopped: write each side's fit into its vines' own
+        // coordinates and drop the layer transform. Nothing moves on screen,
+        // and the ends are already where the hero's edges are, so the
+        // physics simply carries on from there.
+        simulationRef.current.forEach((simulation, id) => {
+          if (Array.isArray(simulation.particles) && simulation.start) {
+            bakeFit(simulation, frozen[simulation.side] ?? noFit);
+          }
+          simulation.frozenStart = undefined;
+          simulation.frozenEnd = undefined;
+          simulation.baked = undefined;
+          simulation.awake = false;
+          simulation.settleFrames = 0;
+          simulation.asleep = false;
+          groupRefs.current.get(id)?.removeAttribute("transform");
+        });
+        Object.values(sideRefs.current).forEach((layer) => {
+          if (layer) layer.style.transform = "";
+        });
+        frozen = null;
+      }
+
+      // Reveal gust: a push that swells, reverses and fades over its duration.
+      const gustElapsed = time - revealGustStartRef.current;
+      const gustActive = gustElapsed >= 0 && gustElapsed <= VINE_REVEAL_WIGGLE.duration;
+      const gustPhase = gustActive ? gustElapsed / VINE_REVEAL_WIGGLE.duration : 0;
+      const gustForce = gustActive
+        ? Math.sin(gustPhase * Math.PI * 2) * Math.sin(gustPhase * Math.PI) * VINE_REVEAL_WIGGLE.strength
+        : 0;
+
+      // How many physics steps this frame owes. One on a display running at
+      // VINE_PHYSICS_RATE; more when frames come slower (a busy or throttled
+      // page), so the vines behave the same instead of going slack.
+      physicsClock += Math.min(time - lastTime, 250);
+      let physicsSteps = Math.round(physicsClock / VINE_PHYSICS_STEP);
+      if (physicsSteps > VINE_PHYSICS_MAX_STEPS) {
+        physicsSteps = VINE_PHYSICS_MAX_STEPS;
+        physicsClock = 0;
+      } else {
+        physicsSteps = Math.max(0, physicsSteps);
+        physicsClock -= physicsSteps * VINE_PHYSICS_STEP;
+      }
+
+      const nextRendered = activeConfigs.map((config, configIndex) => {
+        const { start: liveStart, end: liveEnd } = anchors.get(config.id);
         const existing = simulationRef.current.get(config.id);
-        const startRest = existing?.startRest ?? liveStart;
-        const endRest = existing?.endRest ?? liveEnd;
-        const start = blendVineAnchor(startRest, liveStart, config.fromAttach);
-        const end = blendVineAnchor(endRest, liveEnd, config.toAttach);
-        const signature = JSON.stringify(config);
-        const configChanged = existing?.signature !== signature;
+
+        if (frozen && existing) {
+          // Sleeping through the scroll - unless the pointer is moved over
+          // this vine, which wakes it (and only it) for the rest of the
+          // scroll. An awake vine lives in real coordinates, so its side's
+          // fit is undone on its own <g> (after the DOM writes below).
+          const fit = frozen[existing.side] ?? noFit;
+          if (!existing.awake) {
+            const back = undoFit(existing.baked ?? noFit);
+            const touched =
+              pointerMoving &&
+              config.pointerStrength > 0 &&
+              existing.particles?.some((particle) => {
+                const shown = applyFit(fit, applyFit(back, particle));
+                return Math.hypot(shown.x - pointerNow.x, shown.y - pointerNow.y) < 90;
+              });
+            if (!touched) return existing.rendered;
+            bakeFit(existing, fit);
+            existing.awake = true;
+          }
+          existing.baked = fit;
+        }
+
+        const start = liveStart;
+        const end = liveEnd;
         const pointer = pointerRef.current;
         const pointerNearby =
           config.pointerStrength > 0 &&
@@ -1327,35 +1308,44 @@ function ProceduralVines({ configs, colors = DEFAULT_VINE_GLOBAL_COLORS }) {
           Math.hypot(start.x - existing.start.x, start.y - existing.start.y) > 0.25 ||
           Math.hypot(end.x - existing.end.x, end.y - existing.end.y) > 0.25;
 
-        if (
-          existing?.asleep &&
-          !endpointMoved &&
-          !configChanged &&
-          !pointerNearby &&
-          Math.abs(config.wind) < 0.001
-        ) {
+        if (existing?.asleep && !endpointMoved && !pointerNearby && !gustActive) {
           return existing.rendered;
         }
 
-        const requiredCount = clampValue(Math.round(config.points), 4, 80);
-        let particles =
-          !configChanged && existing?.particles?.length === requiredCount
-            ? existing.particles
-            : createVineParticles(config, start, end);
+        let particles = existing?.particles ?? createVineParticles(config, start, end);
 
-        const delta = (time - lastTime) / 16.67;
+        if (resizing && particles === existing?.particles && existing.start) {
+          // Carry the vine along: every point moves by its share of how far
+          // the two ends moved (all of the start's move at the start, all of
+          // the end's at the end), and its momentum is left untouched - so
+          // the ends moving does not tug on it at all.
+          const startMove = { x: start.x - existing.start.x, y: start.y - existing.start.y };
+          const endMove = { x: end.x - existing.end.x, y: end.y - existing.end.y };
+          particles = particles.map((particle, index) => {
+            const t = index / (particles.length - 1);
+            const dx = startMove.x + (endMove.x - startMove.x) * t;
+            const dy = startMove.y + (endMove.y - startMove.y) * t;
+            return { x: particle.x + dx, y: particle.y + dy, px: particle.px + dx, py: particle.py + dy };
+          });
+        }
+
+        const delta = VINE_PHYSICS_STEP / 16.67;
         const segmentLength =
           Math.hypot(end.x - start.x, end.y - start.y) / Math.max(1, particles.length - 1);
         const gravity = config.gravity * 0.26 * delta;
-        const windPhase = time * 0.00045 + config.seed;
-        const wind = Math.sin(windPhase) * config.wind * 0.055 * delta;
+        // Neighbouring vines are pushed in opposite directions.
+        const gust = gustForce * (configIndex % 2 === 0 ? 1 : -1) * delta;
 
+        // The physics always advances in steps of the same length, however
+        // fast or slow the page is actually drawing (see VINE_PHYSICS_RATE).
+        for (let physicsStep = 0; physicsStep < physicsSteps; physicsStep += 1) {
         particles = particles.map((particle, index) => {
           if (index === 0) return { ...particle, x: start.x, y: start.y, px: start.x, py: start.y };
           if (index === particles.length - 1) return { ...particle, x: end.x, y: end.y, px: end.x, py: end.y };
 
           const t = index / (particles.length - 1);
-          const windWeight = Math.sin(t * Math.PI);
+          // The gust pushes hardest in the middle of the vine.
+          const gustWeight = Math.sin(t * Math.PI);
           const vx = (particle.x - particle.px) * 0.955;
           const vy = (particle.y - particle.py) * 0.93;
           const pointerDx = particle.x - pointer.x;
@@ -1366,8 +1356,8 @@ function ProceduralVines({ configs, colors = DEFAULT_VINE_GLOBAL_COLORS }) {
               ? ((90 - pointerDistance) / 90) * 0.28 * config.pointerStrength * delta
               : 0;
           return {
-            x: particle.x + vx + wind * windWeight + (pointerDx / pointerDistance) * pointerStrength,
-            y: particle.y + vy + gravity + (pointerDy / pointerDistance) * pointerStrength,
+            x: particle.x + vx + gust * 0.4 * gustWeight + (pointerDx / pointerDistance) * pointerStrength,
+            y: particle.y + vy + gravity - gust * gustWeight + (pointerDy / pointerDistance) * pointerStrength,
             px: particle.x,
             py: particle.y,
           };
@@ -1400,14 +1390,14 @@ function ProceduralVines({ configs, colors = DEFAULT_VINE_GLOBAL_COLORS }) {
             }
           }
         }
+        }
 
         const settleFrames =
-          !endpointMoved && !configChanged && !pointerNearby && Math.abs(config.wind) < 0.001
-            ? (existing?.settleFrames ?? 0) + 1
-            : 0;
+          !endpointMoved && !pointerNearby && !gustActive ? (existing?.settleFrames ?? 0) + 1 : 0;
+        const side = existing?.side ?? (start.x < geometry.width / 2 ? "left" : "right");
         const rendered = {
           id: config.id,
-          color: config.color,
+          side,
           thickness: config.thickness,
           path: buildVinePath(particles),
           leaves: buildVineLeaves(particles, config),
@@ -1416,758 +1406,146 @@ function ProceduralVines({ configs, colors = DEFAULT_VINE_GLOBAL_COLORS }) {
 
         simulationRef.current.set(config.id, {
           particles,
-          startRest,
-          endRest,
           start,
           end,
-          signature,
+          side,
           settleFrames,
           asleep: settleFrames > VINE_SLEEP_AFTER_FRAMES,
           rendered,
+          frozenStart: existing?.frozenStart,
+          frozenEnd: existing?.frozenEnd,
+          baked: frozen ? frozen[side] : undefined,
+          awake: Boolean(frozen),
         });
 
         return rendered;
       });
 
       lastTime = time;
-      if (!areRenderedVinesSame(renderedRef.current, nextRendered)) {
-        renderedRef.current = nextRendered;
-        setRenderedVines(nextRendered);
+      const previousRendered = renderedRef.current;
+      renderedRef.current = nextRendered;
+      const structure = activeConfigs.map((config) => config.id).join("|");
+      if (structure !== structureRef.current) {
+        // The set of vines being shown changed: let React rebuild.
+        structureRef.current = structure;
+        setStructureVersion((version) => version + 1);
+      } else {
+        nextRendered.forEach((vine, index) => {
+          if (previousRendered[index] !== vine) writeVineToDom(groupRefs.current.get(vine.id), vine);
+        });
+      }
+      if (frozen) {
+        activeConfigs.forEach((config) => {
+          const simulation = simulationRef.current.get(config.id);
+          if (!simulation?.awake) return;
+          const back = undoFit(frozen[simulation.side] ?? noFit);
+          groupRefs.current
+            .get(config.id)
+            ?.setAttribute(
+              "transform",
+              `matrix(${back.sx.toFixed(5)} 0 0 1 ${back.tx.toFixed(2)} ${back.ty.toFixed(2)})`,
+            );
+        });
       }
 
       const allActiveVinesSleeping = activeConfigs.every((config) => {
         const simulation = simulationRef.current.get(config.id);
-        return simulation?.asleep && Math.abs(config.wind) < 0.001;
+        return simulation?.asleep;
       });
-      scheduleUpdate(allActiveVinesSleeping && !pointerRef.current.active ? VINE_IDLE_FRAME_DELAY : 0);
+      scheduleUpdate(!frozen && allActiveVinesSleeping && !pointerRef.current.active ? VINE_IDLE_FRAME_DELAY : 0);
     };
 
     scheduleUpdate();
     return () => {
       cancelAnimationFrame(frameId);
       window.clearTimeout(idleTimeoutId);
-      document.removeEventListener("visibilitychange", updatePageVisibility);
+      screenObserver?.disconnect();
+      offPageSleep();
       window.removeEventListener("pointermove", updatePointer);
       window.removeEventListener("pointerleave", clearPointer);
+      window.removeEventListener("scroll", onScroll);
+      window.removeEventListener("resize", onResize);
+      window.clearTimeout(resizeTimer);
+      window.clearTimeout(scrollTimer);
     };
-  }, [configs]);
+  }, [configs, ready]);
 
   return (
-    <svg ref={containerRef} className="vine-layer" aria-hidden="true">
-      {renderedVines.map((vine) => (
-        <g key={vine.id}>
-          <path
-            className="vine-stem"
-            d={vine.path}
-            stroke={vineColors.vineColor}
-            strokeWidth={vine.thickness}
-          />
-          {vine.leaves.map((leaf) => (
+    <>
+      <div
+        ref={containerRef}
+        className={revealing ? "vine-layer vine-layer-reveal" : "vine-layer"}
+        aria-hidden="true"
+        // The colours at the end of the scroll; styles.css starts from the
+        // --vine-cold-* colours and blends to these as the hero scroll progresses.
+        style={{
+          "--vine-warm-stem": vineColors.vineColor,
+          "--vine-warm-leaf-fill": LEAF_FILL_COLOR,
+          "--vine-warm-leaf-stroke": vineColors.leafStrokeColor,
+        }}
+        onAnimationEnd={(event) => {
+          if (event.animationName === "vine-reveal") setRevealing(false);
+        }}
+      >
+        {["left", "right"].map((side) => (
+        // The scroll transform goes on this div, not the <svg>: moving an
+        // <svg> element makes the browser lay out all its vines again.
+        <div
+          key={side}
+          className="vine-side"
+          ref={(node) => {
+            sideRefs.current[side] = node;
+          }}
+        >
+        <svg className="vine-side-svg">
+        {renderedRef.current.filter((vine) => vine.side === side).map((vine) => (
+          <g
+            key={vine.id}
+            ref={(node) => {
+              if (node) groupRefs.current.set(vine.id, node);
+              else groupRefs.current.delete(vine.id);
+            }}
+          >
             <path
-              key={leaf.id}
-              className="vine-leaf"
-              d={`M ${-leaf.attachOffset} 0 C ${leaf.size * 0.32 - leaf.attachOffset} ${-leaf.size * 0.5}, ${leaf.size * 0.88 - leaf.attachOffset} ${-leaf.size * 0.34}, ${leaf.size - leaf.attachOffset} 0 C ${leaf.size * 0.82 - leaf.attachOffset} ${leaf.size * 0.34}, ${leaf.size * 0.32 - leaf.attachOffset} ${leaf.size * 0.5}, ${-leaf.attachOffset} 0 Z`}
-              fill={LEAF_FILL_COLOR}
-              stroke={vineColors.leafStrokeColor}
-              strokeWidth={2}
-              transform={`translate(${leaf.x.toFixed(2)} ${leaf.y.toFixed(2)}) rotate(${leaf.angle.toFixed(2)})`}
+              className="vine-stem"
+              d={vine.path}
+              stroke={vineColors.vineColor}
+              strokeWidth={vine.thickness}
             />
-          ))}
-          {vine.flowers.map((flower) => (
-            <image
-              key={flower.id}
-              className="vine-flower"
-              href="/document.svg"
-              width={flower.size}
-              height={flower.size * (21 / 23)}
-              x={-flower.size / 2}
-              y={-flower.size * (21 / 23)}
-              transform={`translate(${flower.x.toFixed(2)} ${flower.y.toFixed(2)}) rotate(${flower.angle.toFixed(2)})`}
-            />
-          ))}
-        </g>
-      ))}
-    </svg>
-  );
-}
-
-function createVineWebGLRenderer(canvas) {
-  const gl = canvas.getContext("webgl", {
-    alpha: true,
-    antialias: true,
-    premultipliedAlpha: true,
-  });
-  if (!gl) return null;
-
-  const vertexShader = gl.createShader(gl.VERTEX_SHADER);
-  gl.shaderSource(
-    vertexShader,
-    `
-      attribute vec2 a_position;
-      attribute vec4 a_color;
-      uniform vec2 u_resolution;
-      varying vec4 v_color;
-
-      void main() {
-        vec2 zeroToOne = a_position / u_resolution;
-        vec2 clip = zeroToOne * 2.0 - 1.0;
-        gl_Position = vec4(clip * vec2(1.0, -1.0), 0.0, 1.0);
-        v_color = a_color;
-      }
-    `,
-  );
-  gl.compileShader(vertexShader);
-
-  const fragmentShader = gl.createShader(gl.FRAGMENT_SHADER);
-  gl.shaderSource(
-    fragmentShader,
-    `
-      precision mediump float;
-      varying vec4 v_color;
-
-      void main() {
-        gl_FragColor = v_color;
-      }
-    `,
-  );
-  gl.compileShader(fragmentShader);
-
-  const program = gl.createProgram();
-  gl.attachShader(program, vertexShader);
-  gl.attachShader(program, fragmentShader);
-  gl.linkProgram(program);
-
-  const buffer = gl.createBuffer();
-  const positionLocation = gl.getAttribLocation(program, "a_position");
-  const colorLocation = gl.getAttribLocation(program, "a_color");
-  const resolutionLocation = gl.getUniformLocation(program, "u_resolution");
-
-  gl.enable(gl.BLEND);
-  gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
-
-  return {
-    draw(vertices, width, height) {
-      gl.viewport(0, 0, canvas.width, canvas.height);
-      gl.clearColor(0, 0, 0, 0);
-      gl.clear(gl.COLOR_BUFFER_BIT);
-      if (vertices.length === 0) return;
-
-      gl.useProgram(program);
-      gl.uniform2f(resolutionLocation, width, height);
-      gl.bindBuffer(gl.ARRAY_BUFFER, buffer);
-      gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(vertices), gl.DYNAMIC_DRAW);
-
-      const stride = 6 * Float32Array.BYTES_PER_ELEMENT;
-      gl.enableVertexAttribArray(positionLocation);
-      gl.vertexAttribPointer(positionLocation, 2, gl.FLOAT, false, stride, 0);
-      gl.enableVertexAttribArray(colorLocation);
-      gl.vertexAttribPointer(colorLocation, 4, gl.FLOAT, false, stride, 2 * Float32Array.BYTES_PER_ELEMENT);
-      gl.drawArrays(gl.TRIANGLES, 0, vertices.length / 6);
-    },
-    destroy() {
-      gl.deleteBuffer(buffer);
-      gl.deleteProgram(program);
-      gl.deleteShader(vertexShader);
-      gl.deleteShader(fragmentShader);
-    },
-  };
-}
-
-function pushVineVertex(vertices, point, color) {
-  vertices.push(point.x, point.y, color.r, color.g, color.b, color.a);
-}
-
-function pushVineQuad(vertices, a, b, c, d, color) {
-  pushVineVertex(vertices, a, color);
-  pushVineVertex(vertices, b, color);
-  pushVineVertex(vertices, c, color);
-  pushVineVertex(vertices, a, color);
-  pushVineVertex(vertices, c, color);
-  pushVineVertex(vertices, d, color);
-}
-
-function pushVineTriangle(vertices, a, b, c, color) {
-  pushVineVertex(vertices, a, color);
-  pushVineVertex(vertices, b, color);
-  pushVineVertex(vertices, c, color);
-}
-
-function pushVineStroke(vertices, points, thickness, color) {
-  if (points.length < 2) return;
-  const radius = Math.max(1, thickness / 2);
-
-  for (let index = 0; index < points.length - 1; index += 1) {
-    const start = points[index];
-    const end = points[index + 1];
-    const dx = end.x - start.x;
-    const dy = end.y - start.y;
-    const length = Math.hypot(dx, dy) || 1;
-    const nx = (-dy / length) * radius;
-    const ny = (dx / length) * radius;
-    pushVineQuad(
-      vertices,
-      { x: start.x + nx, y: start.y + ny },
-      { x: end.x + nx, y: end.y + ny },
-      { x: end.x - nx, y: end.y - ny },
-      { x: start.x - nx, y: start.y - ny },
-      color,
-    );
-  }
-}
-
-function pushVineLeaf(vertices, leaf, color) {
-  const angle = (leaf.angle * Math.PI) / 180;
-  const cos = Math.cos(angle);
-  const sin = Math.sin(angle);
-  const root = { x: -leaf.attachOffset, y: 0 };
-  const tip = { x: leaf.size - leaf.attachOffset, y: 0 };
-  const top = { x: leaf.size * 0.46 - leaf.attachOffset, y: -leaf.size * 0.46 };
-  const bottom = { x: leaf.size * 0.46 - leaf.attachOffset, y: leaf.size * 0.46 };
-  const transform = (point) => ({
-    x: leaf.x + point.x * cos - point.y * sin,
-    y: leaf.y + point.x * sin + point.y * cos,
-  });
-
-  pushVineTriangle(vertices, transform(root), transform(top), transform(tip), color);
-  pushVineTriangle(vertices, transform(root), transform(tip), transform(bottom), color);
-}
-
-function pushVineFlower(vertices, flower, color) {
-  const angle = (flower.angle * Math.PI) / 180;
-  const cos = Math.cos(angle);
-  const sin = Math.sin(angle);
-  const radius = flower.size * 0.42;
-  const points = [
-    { x: 0, y: -radius },
-    { x: radius, y: 0 },
-    { x: 0, y: radius },
-    { x: -radius, y: 0 },
-  ].map((point) => ({
-    x: flower.x + point.x * cos - point.y * sin,
-    y: flower.y + point.x * sin + point.y * cos,
-  }));
-
-  pushVineTriangle(vertices, points[0], points[1], points[2], color);
-  pushVineTriangle(vertices, points[0], points[2], points[3], color);
-}
-
-function colorToWebGL(hex, alpha = 1) {
-  const rgb = hexToRgb(hex) ?? { r: 88, g: 173, b: 140 };
-  return {
-    r: rgb.r / 255,
-    g: rgb.g / 255,
-    b: rgb.b / 255,
-    a: alpha,
-  };
-}
-
-function WebGLProceduralVines({ configs, colors = DEFAULT_VINE_GLOBAL_COLORS }) {
-  const canvasRef = useRef(null);
-  const simulationRef = useRef(new Map());
-  const pointerRef = useRef({ active: false, x: 0, y: 0 });
-  const pageVisibleRef = useRef(true);
-
-  useEffect(() => {
-    const canvas = canvasRef.current;
-    if (!canvas) return undefined;
-
-    const renderer = createVineWebGLRenderer(canvas);
-    if (!renderer) return undefined;
-
-    let frameId = 0;
-    let idleTimeoutId = 0;
-    let lastTime = performance.now();
-    let wasPageVisible = document.visibilityState !== "hidden";
-    const vineColors = normalizeVineColors(colors);
-    const stemColor = colorToWebGL(vineColors.vineColor);
-    const leafColor = colorToWebGL(LEAF_FILL_COLOR);
-    const flowerColor = colorToWebGL("#f7f7f7");
-
-    const sizeCanvas = () => {
-      const rect = canvas.getBoundingClientRect();
-      const ratio = Math.min(window.devicePixelRatio || 1, 1.5);
-      canvas.width = Math.max(1, Math.round(rect.width * ratio));
-      canvas.height = Math.max(1, Math.round(rect.height * ratio));
-    };
-
-    const scheduleUpdate = (delay = 0) => {
-      if (delay > 0) {
-        idleTimeoutId = window.setTimeout(() => {
-          frameId = requestAnimationFrame(update);
-        }, delay);
-        return;
-      }
-
-      frameId = requestAnimationFrame(update);
-    };
-
-    const resetVineMotion = () => {
-      pointerRef.current.active = false;
-      simulationRef.current.forEach((simulation) => {
-        if (!Array.isArray(simulation.particles)) return;
-        simulation.particles = simulation.particles.map((particle) => ({
-          ...particle,
-          px: particle.x,
-          py: particle.y,
-        }));
-        simulation.settleFrames = 0;
-        simulation.asleep = false;
-      });
-    };
-
-    const updatePageVisibility = () => {
-      const isPageVisible = document.visibilityState !== "hidden";
-      pageVisibleRef.current = isPageVisible;
-      if (isPageVisible && !wasPageVisible) {
-        lastTime = performance.now();
-        resetVineMotion();
-      }
-      wasPageVisible = isPageVisible;
-    };
-
-    const updatePointer = (event) => {
-      const rect = canvas.getBoundingClientRect();
-      pointerRef.current = {
-        active: true,
-        x: event.clientX - rect.left,
-        y: event.clientY - rect.top,
-      };
-    };
-
-    const clearPointer = () => {
-      pointerRef.current.active = false;
-    };
-
-    const update = (time) => {
-      const rect = canvas.getBoundingClientRect();
-      if (!pageVisibleRef.current || rect.width <= 0 || rect.height <= 0) {
-        lastTime = time;
-        scheduleUpdate(VINE_IDLE_FRAME_DELAY);
-        return;
-      }
-
-      const rawDelta = time - lastTime;
-      if (rawDelta > 250) {
-        lastTime = time;
-        resetVineMotion();
-      }
-
-      const activeConfigs = configs.filter(isVineTriggerActive);
-      if (activeConfigs.length === 0) {
-        renderer.draw([], rect.width, rect.height);
-        lastTime = time;
-        scheduleUpdate(VINE_IDLE_FRAME_DELAY);
-        return;
-      }
-
-      const vertices = [];
-      const pointer = pointerRef.current;
-
-      activeConfigs.forEach((config) => {
-        const liveStart = resolveVineAnchor(config, "from", canvas);
-        const liveEnd = resolveVineAnchor(config, "to", canvas);
-        const existing = simulationRef.current.get(config.id);
-        const startRest = existing?.startRest ?? liveStart;
-        const endRest = existing?.endRest ?? liveEnd;
-        const start = blendVineAnchor(startRest, liveStart, config.fromAttach);
-        const end = blendVineAnchor(endRest, liveEnd, config.toAttach);
-        const signature = JSON.stringify(config);
-        const configChanged = existing?.signature !== signature;
-        const pointerNearby =
-          config.pointerStrength > 0 &&
-          pointer.active &&
-          existing?.particles?.some(
-            (particle) => Math.hypot(particle.x - pointer.x, particle.y - pointer.y) < 90,
-          );
-        const endpointMoved =
-          !existing?.start ||
-          Math.hypot(start.x - existing.start.x, start.y - existing.start.y) > 0.25 ||
-          Math.hypot(end.x - existing.end.x, end.y - existing.end.y) > 0.25;
-
-        if (
-          existing?.asleep &&
-          !endpointMoved &&
-          !configChanged &&
-          !pointerNearby &&
-          Math.abs(config.wind) < 0.001
-        ) {
-          pushVineStroke(vertices, existing.particles, config.thickness, stemColor);
-          existing.leaves.forEach((leaf) => pushVineLeaf(vertices, leaf, leafColor));
-          existing.flowers.forEach((flower) => pushVineFlower(vertices, flower, flowerColor));
-          return;
-        }
-
-        const requiredCount = clampValue(Math.round(config.points), 4, 80);
-        let particles =
-          !configChanged && existing?.particles?.length === requiredCount
-            ? existing.particles
-            : createVineParticles(config, start, end);
-
-        const delta = (time - lastTime) / 16.67;
-        const segmentLength =
-          Math.hypot(end.x - start.x, end.y - start.y) / Math.max(1, particles.length - 1);
-        const gravity = config.gravity * 0.26 * delta;
-        const windPhase = time * 0.00045 + config.seed;
-        const wind = Math.sin(windPhase) * config.wind * 0.055 * delta;
-
-        particles = particles.map((particle, index) => {
-          if (index === 0) return { ...particle, x: start.x, y: start.y, px: start.x, py: start.y };
-          if (index === particles.length - 1) return { ...particle, x: end.x, y: end.y, px: end.x, py: end.y };
-
-          const t = index / (particles.length - 1);
-          const windWeight = Math.sin(t * Math.PI);
-          const vx = (particle.x - particle.px) * 0.955;
-          const vy = (particle.y - particle.py) * 0.93;
-          const pointerDx = particle.x - pointer.x;
-          const pointerDy = particle.y - pointer.y;
-          const pointerDistance = Math.hypot(pointerDx, pointerDy) || 1;
-          const pointerStrength =
-            config.pointerStrength > 0 && pointer.active && pointerDistance < 90
-              ? ((90 - pointerDistance) / 90) * 0.28 * config.pointerStrength * delta
-              : 0;
-
-          return {
-            x: particle.x + vx + wind * windWeight + (pointerDx / pointerDistance) * pointerStrength,
-            y: particle.y + vy + gravity + (pointerDy / pointerDistance) * pointerStrength,
-            px: particle.x,
-            py: particle.y,
-          };
-        });
-
-        for (let pass = 0; pass < config.iterations; pass += 1) {
-          particles[0].x = start.x;
-          particles[0].y = start.y;
-          particles[particles.length - 1].x = end.x;
-          particles[particles.length - 1].y = end.y;
-
-          for (let index = 0; index < particles.length - 1; index += 1) {
-            const current = particles[index];
-            const next = particles[index + 1];
-            const dx = next.x - current.x;
-            const dy = next.y - current.y;
-            const distance = Math.hypot(dx, dy) || 1;
-            const correction = ((distance - segmentLength) / distance) * config.stiffness;
-            const offsetX = dx * correction * 0.5;
-            const offsetY = dy * correction * 0.5;
-
-            if (index !== 0) {
-              current.x += offsetX;
-              current.y += offsetY;
-            }
-
-            if (index + 1 !== particles.length - 1) {
-              next.x -= offsetX;
-              next.y -= offsetY;
-            }
-          }
-        }
-
-        const leaves = buildVineLeaves(particles, config);
-        const flowers = buildVineFlowers(particles, config);
-        const settleFrames =
-          !endpointMoved && !configChanged && !pointerNearby && Math.abs(config.wind) < 0.001
-            ? (existing?.settleFrames ?? 0) + 1
-            : 0;
-
-        simulationRef.current.set(config.id, {
-          particles,
-          leaves,
-          flowers,
-          startRest,
-          endRest,
-          start,
-          end,
-          signature,
-          settleFrames,
-          asleep: settleFrames > VINE_SLEEP_AFTER_FRAMES,
-        });
-
-        pushVineStroke(vertices, particles, config.thickness, stemColor);
-        leaves.forEach((leaf) => pushVineLeaf(vertices, leaf, leafColor));
-        flowers.forEach((flower) => pushVineFlower(vertices, flower, flowerColor));
-      });
-
-      renderer.draw(vertices, rect.width, rect.height);
-      lastTime = time;
-
-      const allActiveVinesSleeping = activeConfigs.every((config) => {
-        const simulation = simulationRef.current.get(config.id);
-        return simulation?.asleep && Math.abs(config.wind) < 0.001;
-      });
-      scheduleUpdate(allActiveVinesSleeping && !pointerRef.current.active ? VINE_IDLE_FRAME_DELAY : 0);
-    };
-
-    sizeCanvas();
-    const observer = new ResizeObserver(() => {
-      sizeCanvas();
-      resetVineMotion();
-    });
-    observer.observe(canvas);
-    updatePageVisibility();
-    document.addEventListener("visibilitychange", updatePageVisibility);
-    window.addEventListener("pointermove", updatePointer, { passive: true });
-    window.addEventListener("pointerleave", clearPointer);
-    scheduleUpdate();
-
-    return () => {
-      cancelAnimationFrame(frameId);
-      window.clearTimeout(idleTimeoutId);
-      observer.disconnect();
-      renderer.destroy();
-      document.removeEventListener("visibilitychange", updatePageVisibility);
-      window.removeEventListener("pointermove", updatePointer);
-      window.removeEventListener("pointerleave", clearPointer);
-    };
-  }, [configs, colors]);
-
-  return <canvas ref={canvasRef} className="vine-layer vine-layer-webgl" aria-hidden="true" />;
-}
-
-function VineNumberField({ label, value, min, max, step = 0.01, onChange }) {
-  return (
-    <div className="vine-dev-row">
-      <label>{label}</label>
-      <input
-        type="number"
-        min={min}
-        max={max}
-        step={step}
-        value={value}
-        onChange={(event) => onChange(readNumber(event.target.value, value))}
-      />
-    </div>
-  );
-}
-
-function VineDevPanel({ configs, setConfigs, colors, setColors }) {
-  const [hidden, setHidden] = useState(true);
-  const [selectedId, setSelectedId] = useState(configs[0]?.id ?? "");
-  const [message, setMessage] = useState("");
-  const vineColors = normalizeVineColors(colors);
-  const selectedConfig = configs.find((config) => config.id === selectedId) ?? configs[0];
-
-  const updateSelected = (patch) => {
-    setConfigs((currentConfigs) =>
-      currentConfigs.map((config) =>
-        config.id === selectedConfig.id ? { ...config, ...patch } : config,
-      ),
-    );
-  };
-
-  const updateGlobalColors = (patch) => {
-    setColors((currentColors) => normalizeVineColors({ ...currentColors, ...patch }));
-  };
-
-  const duplicateSelected = () => {
-    const nextIndex = configs.length + 1;
-    const nextSeed = Math.floor(seededNoise(selectedConfig.seed + Date.now(), nextIndex) * 100000);
-    const nextConfig = {
-      ...selectedConfig,
-      id: `vine-${Date.now()}`,
-      label: `Vine ${nextIndex}`,
-      toY: clampValue(selectedConfig.toY + 0.12, 0, 1.2),
-      leaves: clampValue(Math.round(selectedConfig.leaves + (nextIndex % 2 === 0 ? 2 : -1)), 0, 24),
-      seed: nextSeed,
-      gravity: clampValue(selectedConfig.gravity + 0.12, -1, 2),
-    };
-    setConfigs((currentConfigs) => [...currentConfigs, nextConfig]);
-    setSelectedId(nextConfig.id);
-  };
-
-  const resetSelected = () =>
-    updateSelected({
-      ...DEFAULT_VINE_CONFIG,
-      id: selectedConfig.id,
-      label: selectedConfig.label,
-    });
-
-  const randomizeSelected = () => {
-    updateSelected({
-      seed: Math.floor(Math.random() * 100000),
-      leaves: Math.floor(3 + Math.random() * 10),
-    });
-  };
-
-  const applyToCode = async () => {
-    try {
-      const response = await fetch("/__vine-dev/apply-configs", {
-        method: "POST",
-        headers: {
-          "content-type": "application/json",
-        },
-        body: JSON.stringify({ configs, colors: vineColors }),
-      });
-      const result = await response.json();
-      if (!response.ok || !result.ok) {
-        throw new Error(result.error || "Could not update vine settings");
-      }
-      setMessage(`Saved ${result.count} vine settings`);
-    } catch (error) {
-      setMessage(`${error.message}. Is Vite dev server running?`);
-    }
-  };
-
-  if (hidden) {
-    return (
-      <button className="vine-dev-tab" type="button" onClick={() => setHidden(false)}>
-        Vines
-      </button>
-    );
-  }
-
-  return (
-    <aside className="vine-dev-panel" aria-label="Procedural vine editor" data-lenis-prevent>
-      <div className="vine-dev-header">
-        <div>
-          <strong>Vines</strong>
-          <span>Physics path editor</span>
+            {vine.leaves.map((leaf) => (
+              <path
+                key={leaf.id}
+                className="vine-leaf"
+                d={`M 0 0 C ${leaf.size * 0.32} ${-leaf.size * 0.5}, ${leaf.size * 0.88} ${-leaf.size * 0.34}, ${leaf.size} 0 C ${leaf.size * 0.82} ${leaf.size * 0.34}, ${leaf.size * 0.32} ${leaf.size * 0.5}, 0 0 Z`}
+                fill={LEAF_FILL_COLOR}
+                stroke={vineColors.leafStrokeColor}
+                strokeWidth={2}
+                transform={vineLeafTransform(leaf)}
+              />
+            ))}
+            {vine.flowers.map((flower) => (
+              // Drawn inline (same shapes as /document.svg, 23x21) so CSS can
+              // recolour the petals and base with the scroll.
+              <g
+                key={flower.id}
+                className="vine-flower"
+                transform={vineFlowerTransform(flower)}
+              >
+                <path className="vine-flower-petal-light" d={VINE_FLOWER_PATHS.petalLight} />
+                <path className="vine-flower-petal" d={VINE_FLOWER_PATHS.petal} />
+                <path className="vine-flower-base" d={VINE_FLOWER_PATHS.base} />
+              </g>
+            ))}
+          </g>
+        ))}
+        </svg>
         </div>
-        <button type="button" onClick={() => setHidden(true)}>
-          Hide
-        </button>
+        ))}
       </div>
-
-      <div className="vine-dev-group">
-        <span>Global colors</span>
-        <div className="vine-dev-row">
-          <label>Vines</label>
-          <input
-            type="color"
-            value={vineColors.vineColor}
-            onChange={(event) => updateGlobalColors({ vineColor: event.target.value })}
-          />
-        </div>
-        <div className="vine-dev-row">
-          <label>Leaf stroke</label>
-          <input
-            type="color"
-            value={vineColors.leafStrokeColor}
-            onChange={(event) => updateGlobalColors({ leafStrokeColor: event.target.value })}
-          />
-        </div>
-      </div>
-
-      <div className="vine-dev-row">
-        <label>Vine</label>
-        <select value={selectedConfig.id} onChange={(event) => setSelectedId(event.target.value)}>
-          {configs.map((config) => (
-            <option key={config.id} value={config.id}>
-              {config.label}
-            </option>
-          ))}
-        </select>
-      </div>
-
-      <div className="vine-dev-actions">
-        <button type="button" onClick={duplicateSelected}>
-          Duplicate
-        </button>
-        <button type="button" onClick={randomizeSelected}>
-          Seed
-        </button>
-        <button type="button" onClick={resetSelected}>
-          Reset
-        </button>
-        <button type="button" onClick={applyToCode}>
-          Apply to code
-        </button>
-      </div>
-
-      <div className="vine-dev-group">
-        <span>Trigger</span>
-        <div className="vine-dev-row">
-          <label>Selector</label>
-          <input
-            type="text"
-            value={selectedConfig.triggerSelector}
-            onChange={(event) => updateSelected({ triggerSelector: event.target.value })}
-          />
-        </div>
-        <VineNumberField
-          label="Visible"
-          value={selectedConfig.triggerThreshold}
-          min={0}
-          max={1}
-          onChange={(triggerThreshold) => updateSelected({ triggerThreshold })}
-        />
-      </div>
-
-      <div className="vine-dev-group">
-        <span>A point</span>
-        <div className="vine-dev-row">
-          <label>Mode</label>
-          <select value={selectedConfig.fromMode} onChange={(event) => updateSelected({ fromMode: event.target.value })}>
-            <option value="selector">Div selector</option>
-            <option value="viewport">Screen</option>
-          </select>
-        </div>
-        <div className="vine-dev-row">
-          <label>Selector</label>
-          <input
-            type="text"
-            value={selectedConfig.fromSelector}
-            onChange={(event) => updateSelected({ fromSelector: event.target.value })}
-          />
-        </div>
-        <VineNumberField label="X" value={selectedConfig.fromX} min={-0.5} max={1.5} onChange={(fromX) => updateSelected({ fromX })} />
-        <VineNumberField label="Y" value={selectedConfig.fromY} min={-0.5} max={1.5} onChange={(fromY) => updateSelected({ fromY })} />
-        <VineNumberField label="Attach %" value={selectedConfig.fromAttach} min={0} max={100} step={1} onChange={(fromAttach) => updateSelected({ fromAttach })} />
-      </div>
-
-      <div className="vine-dev-group">
-        <span>B point</span>
-        <div className="vine-dev-row">
-          <label>Mode</label>
-          <select value={selectedConfig.toMode} onChange={(event) => updateSelected({ toMode: event.target.value })}>
-            <option value="viewport">Screen</option>
-            <option value="selector">Div selector</option>
-          </select>
-        </div>
-        <div className="vine-dev-row">
-          <label>Selector</label>
-          <input
-            type="text"
-            value={selectedConfig.toSelector}
-            onChange={(event) => updateSelected({ toSelector: event.target.value })}
-          />
-        </div>
-        <VineNumberField label="X" value={selectedConfig.toX} min={-0.5} max={1.5} onChange={(toX) => updateSelected({ toX })} />
-        <VineNumberField label="Y" value={selectedConfig.toY} min={-0.5} max={1.5} onChange={(toY) => updateSelected({ toY })} />
-        <VineNumberField label="Attach %" value={selectedConfig.toAttach} min={0} max={100} step={1} onChange={(toAttach) => updateSelected({ toAttach })} />
-      </div>
-
-      <div className="vine-dev-group">
-        <span>Rope</span>
-        <VineNumberField label="Points" value={selectedConfig.points} min={4} max={80} step={1} onChange={(points) => updateSelected({ points })} />
-        <VineNumberField label="Stiffness" value={selectedConfig.stiffness} min={0.1} max={1} onChange={(stiffness) => updateSelected({ stiffness })} />
-        <VineNumberField label="Sag" value={selectedConfig.sag} min={-1} max={1.5} onChange={(sag) => updateSelected({ sag })} />
-        <VineNumberField label="Gravity" value={selectedConfig.gravity} min={-1} max={2} onChange={(gravity) => updateSelected({ gravity })} />
-        <VineNumberField label="Mouse strength" value={selectedConfig.pointerStrength} min={0} max={5} onChange={(pointerStrength) => updateSelected({ pointerStrength })} />
-        <VineNumberField label="Thickness" value={selectedConfig.thickness} min={1} max={24} step={1} onChange={(thickness) => updateSelected({ thickness })} />
-        <VineNumberField label="Leaves" value={selectedConfig.leaves} min={0} max={24} step={1} onChange={(leaves) => updateSelected({ leaves })} />
-        <VineNumberField label="Leaf size" value={selectedConfig.leafSize} min={4} max={60} step={1} onChange={(leafSize) => updateSelected({ leafSize })} />
-        <VineNumberField label="Leaf start" value={selectedConfig.leafStart} min={0} max={1} onChange={(leafStart) => updateSelected({ leafStart })} />
-        <VineNumberField label="Leaf end" value={selectedConfig.leafEnd} min={0} max={1} onChange={(leafEnd) => updateSelected({ leafEnd })} />
-        <VineNumberField label="Leaf jitter" value={selectedConfig.leafJitter} min={0} max={0.5} onChange={(leafJitter) => updateSelected({ leafJitter })} />
-        <VineNumberField label="Leaf offset" value={selectedConfig.leafOffset} min={-80} max={80} step={1} onChange={(leafOffset) => updateSelected({ leafOffset })} />
-        <VineNumberField label="Leaf angle" value={selectedConfig.leafAngle} min={0} max={180} step={1} onChange={(leafAngle) => updateSelected({ leafAngle })} />
-        <VineNumberField label="Leaf attach" value={selectedConfig.leafAttach} min={-1} max={1} onChange={(leafAttach) => updateSelected({ leafAttach })} />
-        <VineNumberField label="Seed" value={selectedConfig.seed} min={0} max={100000} step={1} onChange={(seed) => updateSelected({ seed })} />
-
-      </div>
-
-      <div className="vine-dev-group">
-        <span>Flowers</span>
-        <VineNumberField label="Amount" value={selectedConfig.flowers} min={0} max={24} step={1} onChange={(flowers) => updateSelected({ flowers })} />
-        <VineNumberField label="Size" value={selectedConfig.flowerSize} min={4} max={100} step={1} onChange={(flowerSize) => updateSelected({ flowerSize })} />
-        <VineNumberField label="Start" value={selectedConfig.flowerStart} min={0} max={1} onChange={(flowerStart) => updateSelected({ flowerStart })} />
-        <VineNumberField label="End" value={selectedConfig.flowerEnd} min={0} max={1} onChange={(flowerEnd) => updateSelected({ flowerEnd })} />
-        <VineNumberField label="Jitter" value={selectedConfig.flowerJitter} min={0} max={0.5} onChange={(flowerJitter) => updateSelected({ flowerJitter })} />
-        <VineNumberField label="Offset" value={selectedConfig.flowerOffset} min={-80} max={80} step={1} onChange={(flowerOffset) => updateSelected({ flowerOffset })} />
-        <VineNumberField label="Angle" value={selectedConfig.flowerAngle} min={-180} max={180} step={1} onChange={(flowerAngle) => updateSelected({ flowerAngle })} />
-      </div>
-      {message ? <p className="vine-dev-message">{message}</p> : null}
-    </aside>
+      {/* Orange glow that rides the growing edges of the reveal (see
+          .vine-reveal-glow); gone once the reveal has played. */}
+      {revealing ? <div className="vine-reveal-glow" aria-hidden="true" /> : null}
+    </>
   );
 }
 
@@ -2230,23 +1608,6 @@ const BOOK_RIVE_ALIGNMENT_OPTIONS = [
   "centerRight",
 ];
 
-const BOOK_RIVE_FIT_MAP = {
-  contain: Fit.Contain,
-  cover: Fit.Cover,
-  fill: Fit.Fill,
-  fitWidth: Fit.FitWidth,
-  fitHeight: Fit.FitHeight,
-  none: Fit.None,
-};
-
-const BOOK_RIVE_ALIGNMENT_MAP = {
-  center: Alignment.Center,
-  topCenter: Alignment.TopCenter,
-  bottomCenter: Alignment.BottomCenter,
-  centerLeft: Alignment.CenterLeft,
-  centerRight: Alignment.CenterRight,
-};
-
 function normalizeBookPage(page, index = 0) {
   const contentType = BOOK_CONTENT_TYPES.includes(page?.contentType)
     ? page.contentType
@@ -2281,6 +1642,12 @@ function normalizeBookConfig(config) {
     pages: pages.length ? pages : [normalizeBookPage(null, 0), normalizeBookPage(null, 1)],
     pageWidth: readNumber(config?.pageWidth, 360),
     pageRatio: readNumber(config?.pageRatio, 0.75),
+    // Height is its own setting so width and height change independently;
+    // older saved configs without it keep their width x ratio height.
+    pageHeight: readNumber(
+      config?.pageHeight,
+      readNumber(config?.pageWidth, 360) * readNumber(config?.pageRatio, 0.75),
+    ),
     bookScale: readNumber(config?.bookScale, 1),
     perspective: readNumber(config?.perspective, 1600),
     tiltX: readNumber(config?.tiltX, 12),
@@ -2315,230 +1682,55 @@ function padBookPages(pages) {
       ];
 }
 
-function SlicePiece({ source, sourceWidth, sourceHeight, sx, sy, sw, sh, x, y, width, height, modeX, modeY }) {
-  if (sw <= 0 || sh <= 0 || width <= 0 || height <= 0) return null;
-  const patternId = `slice-pattern-${Math.round(sx)}-${Math.round(sy)}-${Math.round(sw)}-${Math.round(sh)}-${Math.round(width)}-${Math.round(height)}-${modeX}-${modeY}`;
-  const tileWidth = modeX === "repeat" ? sw : width;
-  const tileHeight = modeY === "repeat" ? sh : height;
+const BOOK_AUTO_FLIP_DELAY = 50;
+// The book starts closed: its cover lies over the right-hand pages and the
+// closed book sits centred. When the book comes into view the cover swings
+// open over the spine (this long, ms) while the book slides back to the
+// centre, and the intro page riffle starts once the cover is
+// BOOK_COVER_RIFFLE_AT of the way open. See .book-cover in styles.css.
+const BOOK_COVER_OPEN_DURATION = 900;
+const BOOK_COVER_RIFFLE_AT = 0.8;
+// The butterflies sit on the chapter 1 spread (see FlipBook) and take off
+// this long (ms) after the "Chapter 1" sheet has landed.
+const BOOK_BUTTERFLIES_REST = 700;
+// Blank sheets in front of the configured pages, riffled through on the way
+// to chapter 1, and the gap between each of those flips.
+const BOOK_INTRO_SHEETS = 4;
+const BOOK_INTRO_FLIP_STAGGER = 80;
+// Intro sheets and the chapter 1 reveal flip faster than normal pages (book
+// flipDuration).
+const BOOK_INTRO_FLIP_DURATION = 600;
+// Spread index showing chapter 1; once reached, the book can't go back past it.
+const BOOK_CHAPTER_SPREAD = BOOK_INTRO_SHEETS + 1;
+// Depth gap between stacked sheets (see .book-sheet in styles.css). Must stay
+// larger than the translateZ lift of decorations on a page (see
+// archive/bookmark/README.md), and the rock page's butterflies above the
+// rock (BOOK_ROCK_BUTTERFLIES_LIFT).
+const BOOK_SHEET_DEPTH_STEP = 0.5;
+// How high above the rock page its butterflies lie: over the rock
+// (.vector-bender-rive-wrap is lifted 0.35px) and under the sheet above.
+const BOOK_ROCK_BUTTERFLIES_LIFT = 0.42;
+// Content pages, numbered from the first configured page (after the intro).
+const BOOK_CHAPTER_PAGE = 2;
+const BOOK_ILLUSTRATIONS_PAGE = 3;
 
-  if (modeX === "repeat" || modeY === "repeat") {
-    return (
-      <g>
-        <defs>
-          <pattern
-            id={patternId}
-            patternUnits="userSpaceOnUse"
-            x={x}
-            y={y}
-            width={tileWidth}
-            height={tileHeight}
-          >
-            <svg
-              x="0"
-              y="0"
-              width={tileWidth}
-              height={tileHeight}
-              viewBox={`0 0 ${sw} ${sh}`}
-              preserveAspectRatio="none"
-              overflow="hidden"
-            >
-              <image
-                href={source}
-                x={-sx}
-                y={-sy}
-                width={sourceWidth}
-                height={sourceHeight}
-                preserveAspectRatio="none"
-              />
-            </svg>
-          </pattern>
-        </defs>
-        <rect x={x} y={y} width={width} height={height} fill={`url(#${patternId})`} />
-      </g>
-    );
-  }
+const BOOK_INTRO_PAGES = Array.from({ length: BOOK_INTRO_SHEETS * 2 }, (_, index) => ({
+  id: `intro-${index + 1}`,
+  label: `Intro page ${index + 1}`,
+  contentType: "image",
+  imageUrl: "",
+  alt: "Blank book page",
+}));
 
-  return (
-    <svg
-      x={x}
-      y={y}
-      width={width}
-      height={height}
-      viewBox={`0 0 ${sw} ${sh}`}
-      preserveAspectRatio="none"
-      overflow="hidden"
-    >
-      <image
-        href={source}
-        x={-sx}
-        y={-sy}
-        width={sourceWidth}
-        height={sourceHeight}
-        preserveAspectRatio="none"
-      />
-    </svg>
-  );
-}
-
-function SlicedBorderDecoration({ config, setConfig, guidesVisible, editBreakpointId = "base" }) {
-  const svgRef = useRef(null);
-  const [viewportWidth, setViewportWidth] = useState(() => (typeof window === "undefined" ? 0 : window.innerWidth));
-  const normalized = getSliceVariantForWidth(config, viewportWidth, guidesVisible ? editBreakpointId : "base");
-  const [parentSize, setParentSize] = useState({ width: normalized.width, height: normalized.height });
-  const renderWidth =
-    normalized.horizontalConstraint === "stretch"
-      ? Math.max(1, parentSize.width - normalized.left - normalized.right)
-      : normalized.width;
-  const renderHeight =
-    normalized.verticalConstraint === "stretch"
-      ? Math.max(1, parentSize.height - normalized.top - normalized.bottom)
-      : normalized.height;
-  const sourceColumnRanges = buildSliceRanges(normalized.xGuides, normalized.sourceWidth);
-  const sourceRowRanges = buildSliceRanges(normalized.yGuides, normalized.sourceHeight);
-  const destinationColumnRanges = distributeSliceRanges(sourceColumnRanges, normalized.columnModes, renderWidth);
-  const destinationRowRanges = distributeSliceRanges(sourceRowRanges, normalized.rowModes, renderHeight);
-
-  useEffect(() => {
-    if (typeof window === "undefined") return undefined;
-
-    const updateViewportWidth = () => {
-      setViewportWidth(window.innerWidth);
-    };
-
-    window.addEventListener("resize", updateViewportWidth);
-    updateViewportWidth();
-
-    return () => window.removeEventListener("resize", updateViewportWidth);
-  }, []);
-
-  useEffect(() => {
-    const element = svgRef.current;
-    const parent = element?.parentElement;
-    if (!parent || typeof ResizeObserver === "undefined") return undefined;
-
-    const updateParentSize = () => {
-      const rect = parent.getBoundingClientRect();
-      setParentSize({ width: rect.width, height: rect.height });
-    };
-    const observer = new ResizeObserver(updateParentSize);
-    observer.observe(parent);
-    updateParentSize();
-
-    return () => observer.disconnect();
-  }, []);
-  const updateGuide = (axis, guideIndex, event) => {
-    const svg = svgRef.current;
-    if (!svg) return;
-
-    const point = svg.createSVGPoint();
-    point.x = event.clientX;
-    point.y = event.clientY;
-    const localPoint = point.matrixTransform(svg.getScreenCTM().inverse());
-    const nextConfig = { ...normalized };
-
-    if (axis === "x") {
-      nextConfig.xGuides = normalized.xGuides.map((guide, index) =>
-        index === guideIndex ? clampValue((localPoint.x / renderWidth) * normalized.sourceWidth, 1, normalized.sourceWidth - 1) : guide,
-      );
-    } else {
-      nextConfig.yGuides = normalized.yGuides.map((guide, index) =>
-        index === guideIndex ? clampValue((localPoint.y / renderHeight) * normalized.sourceHeight, 1, normalized.sourceHeight - 1) : guide,
-      );
-    }
-
-    setConfig((currentConfig) => updateSliceVariant(currentConfig, editBreakpointId, nextConfig));
-  };
-  const startGuideDrag = (axis, guideIndex, event) => {
-    event.preventDefault();
-    event.stopPropagation();
-
-    const onPointerMove = (moveEvent) => {
-      moveEvent.preventDefault();
-      updateGuide(axis, guideIndex, moveEvent);
-    };
-    const onPointerUp = () => {
-      document.removeEventListener("pointermove", onPointerMove, true);
-      document.removeEventListener("pointerup", onPointerUp, true);
-      document.documentElement.classList.remove("slice-guide-dragging");
-    };
-
-    document.documentElement.classList.add("slice-guide-dragging");
-    updateGuide(axis, guideIndex, event);
-    document.addEventListener("pointermove", onPointerMove, true);
-    document.addEventListener("pointerup", onPointerUp, true);
-  };
-
-  return (
-    <svg
-      ref={svgRef}
-      className={`section-2-decoration section-2-border-top-right sliced-border-decoration${
-        guidesVisible ? " is-editing" : ""
-      }`}
-      width={renderWidth}
-      height={renderHeight}
-      viewBox={`0 0 ${renderWidth} ${renderHeight}`}
-      style={{
-        ...getSlicePositionStyle(normalized),
-      }}
-      aria-hidden="true"
-    >
-      {sourceRowRanges.flatMap((sourceRow, rowIndex) =>
-        sourceColumnRanges.map((sourceColumn, columnIndex) => (
-          <SlicePiece
-            key={`${rowIndex}-${columnIndex}`}
-            source={normalized.source}
-            sourceWidth={normalized.sourceWidth}
-            sourceHeight={normalized.sourceHeight}
-            sx={sourceColumn.start}
-            sy={sourceRow.start}
-            sw={sourceColumn.size}
-            sh={sourceRow.size}
-            x={destinationColumnRanges[columnIndex].start}
-            y={destinationRowRanges[rowIndex].start}
-            width={destinationColumnRanges[columnIndex].size}
-            height={destinationRowRanges[rowIndex].size}
-            modeX={normalized.columnModes[columnIndex]}
-            modeY={normalized.rowModes[rowIndex]}
-          />
-        )),
-      )}
-      {guidesVisible ? (
-        <g className="sliced-border-guides" vectorEffect="non-scaling-stroke">
-          {normalized.xGuides.map((guide, index) => (
-            <React.Fragment key={`x-${index}`}>
-              <line className="slice-guide-line" x1={(guide / normalized.sourceWidth) * renderWidth} y1="0" x2={(guide / normalized.sourceWidth) * renderWidth} y2={renderHeight} />
-              <line
-                className="slice-guide-hit slice-guide-hit-x"
-                x1={(guide / normalized.sourceWidth) * renderWidth}
-                y1="0"
-                x2={(guide / normalized.sourceWidth) * renderWidth}
-                y2={renderHeight}
-                onPointerDown={(event) => startGuideDrag("x", index, event)}
-              />
-            </React.Fragment>
-          ))}
-          {normalized.yGuides.map((guide, index) => (
-            <React.Fragment key={`y-${index}`}>
-              <line className="slice-guide-line" x1="0" y1={(guide / normalized.sourceHeight) * renderHeight} x2={renderWidth} y2={(guide / normalized.sourceHeight) * renderHeight} />
-              <line
-                className="slice-guide-hit slice-guide-hit-y"
-                x1="0"
-                y1={(guide / normalized.sourceHeight) * renderHeight}
-                x2={renderWidth}
-                y2={(guide / normalized.sourceHeight) * renderHeight}
-                onPointerDown={(event) => startGuideDrag("y", index, event)}
-              />
-            </React.Fragment>
-          ))}
-        </g>
-      ) : null}
-    </svg>
-  );
-}
+// When a fast scroll leaves more than one page to turn, the gap between them (ms).
+const BOOK_SCROLL_FLIP_STAGGER = 110;
 
 function FlipBook({ config }) {
   const normalized = useMemo(() => normalizeBookConfig(config), [config]);
-  const pages = useMemo(() => padBookPages(normalized.pages), [normalized.pages]);
+  const pages = useMemo(
+    () => [...BOOK_INTRO_PAGES, ...padBookPages(normalized.pages)],
+    [normalized.pages],
+  );
   const sheets = useMemo(
     () =>
       Array.from({ length: Math.ceil(pages.length / 2) }, (_, index) => ({
@@ -2554,8 +1746,152 @@ function FlipBook({ config }) {
   const [currentSpreadIndex, setCurrentSpreadIndex] = useState(0);
   const [turning, setTurning] = useState(false);
   const [animatingSheetIndex, setAnimatingSheetIndex] = useState(null);
+  const [introComplete, setIntroComplete] = useState(false);
+  // Cover: shut until the book is first seen, then open; landed once it lies
+  // flat on the left (the decoration's left half is shown from then on).
+  const [coverOpen, setCoverOpen] = useState(false);
+  const [coverLanded, setCoverLanded] = useState(false);
+  const minSpreadIndex = introComplete ? BOOK_CHAPTER_SPREAD : 0;
+
+  useEffect(() => {
+    if (currentSpreadIndex >= BOOK_CHAPTER_SPREAD) setIntroComplete(true);
+  }, [currentSpreadIndex]);
   const unlockTimerRef = useRef(null);
   const animationTimerRef = useRef(null);
+  const compositionRef = useRef(null);
+  // A layer on the back of the "Chapter 1" sheet, for the butterflies that
+  // ride it to the left page.
+  const sheetButterfliesRef = useRef(null);
+  // The book-wide layer the rock page's butterflies lie in (over that page,
+  // not on it, so turning it doesn't carry them along).
+  const butterfliesRef = useRef(null);
+  // While they're out, the rock page doesn't lift on hover: lifted, it would
+  // rise over them and hide them (.is-butterflies-out in styles.css).
+  const [butterfliesOut, setButterfliesOut] = useState(false);
+  const autoFlippedRef = useRef(false);
+
+  // --- Scrolling through the section turns the pages -------------------
+  // The section's scroll track is one stretch per page turn after the
+  // chapter spread (contentSteps). Where the page is scrolled to names the
+  // spread the book should be open at (scrollTarget), and the book turns
+  // towards it one sheet at a time. Clicking a page still turns it, and
+  // then scrolls the page to the matching position so the two never
+  // disagree; while that scroll is under way (syncRef) the scroll position
+  // is not read back, or it would undo the click halfway there.
+  const contentSteps = Math.max(1, sheets.length - BOOK_CHAPTER_SPREAD);
+  const [scrollTarget, setScrollTarget] = useState(null);
+  const scrollStepRef = useRef(null);
+  const syncRef = useRef(null);
+
+  useEffect(() => {
+    const track = compositionRef.current?.closest(".section-2-scroll");
+    if (!track) return undefined;
+    track.style.setProperty("--book-scroll-steps", String(contentSteps));
+
+    let frame = 0;
+    const read = () => {
+      frame = 0;
+      const rect = track.getBoundingClientRect();
+      const distance = rect.height - window.innerHeight;
+      // Not pinned (phones): there is no scroll stretch to drive the pages.
+      if (distance < 40) {
+        scrollStepRef.current = null;
+        setScrollTarget(null);
+        return;
+      }
+      const progress = clampValue(-rect.top / distance, 0, 1);
+
+      const sync = syncRef.current;
+      if (sync) {
+        if (Math.abs(window.scrollY - sync.dest) > 2 && performance.now() < sync.until) return;
+        syncRef.current = null;
+      }
+      // Switch to the next spread a little past the halfway point between
+      // two, so hovering on the boundary cannot flip a page back and forth.
+      const raw = progress * contentSteps;
+      if (scrollStepRef.current === null || Math.abs(raw - scrollStepRef.current) > 0.6) {
+        scrollStepRef.current = Math.round(raw);
+      }
+      setScrollTarget(BOOK_CHAPTER_SPREAD + scrollStepRef.current);
+    };
+    // Only measure while the book's scroll track is near the screen; far
+    // from it the result cannot change, and a layout read per scroll frame
+    // across the whole page is wasted work.
+    let near = true;
+    const requestRead = () => {
+      if (near && !frame) frame = requestAnimationFrame(read);
+    };
+    const nearObserver =
+      typeof IntersectionObserver === "undefined"
+        ? null
+        : new IntersectionObserver(
+            ([entry]) => {
+              near = Boolean(entry?.isIntersecting);
+              // One last read on the way out settles the final position.
+              if (!frame) frame = requestAnimationFrame(read);
+            },
+            { rootMargin: "50% 0px" },
+          );
+    nearObserver?.observe(track);
+    // The visitor scrolling by hand takes over from a click's scroll.
+    const takeOver = () => {
+      syncRef.current = null;
+    };
+
+    read();
+    window.addEventListener("scroll", requestRead, { passive: true });
+    window.addEventListener("resize", requestRead);
+    window.addEventListener("wheel", takeOver, { passive: true });
+    window.addEventListener("touchstart", takeOver, { passive: true });
+    window.addEventListener("keydown", takeOver);
+    return () => {
+      if (frame) cancelAnimationFrame(frame);
+      nearObserver?.disconnect();
+      window.removeEventListener("scroll", requestRead);
+      window.removeEventListener("resize", requestRead);
+      window.removeEventListener("wheel", takeOver);
+      window.removeEventListener("touchstart", takeOver);
+      window.removeEventListener("keydown", takeOver);
+    };
+  }, [contentSteps]);
+
+  // Turn towards the spread the scroll position asks for, a sheet at a time.
+  useEffect(() => {
+    if (!introComplete || scrollTarget === null || scrollTarget === currentSpreadIndex) return undefined;
+    const direction = scrollTarget > currentSpreadIndex ? 1 : -1;
+    const from = currentSpreadIndex;
+    const timer = window.setTimeout(
+      () => {
+        setAnimatingSheetIndex(direction > 0 ? from : from - 1);
+        setCurrentSpreadIndex((current) =>
+          current === from ? clampValue(current + direction, BOOK_CHAPTER_SPREAD, sheets.length) : current,
+        );
+        if (animationTimerRef.current) window.clearTimeout(animationTimerRef.current);
+        animationTimerRef.current = window.setTimeout(() => {
+          setAnimatingSheetIndex(null);
+          animationTimerRef.current = null;
+        }, normalized.flipDuration);
+      },
+      // More than one sheet to go (a fast scroll): riffle through them.
+      Math.abs(scrollTarget - currentSpreadIndex) > 1 ? BOOK_SCROLL_FLIP_STAGGER : 0,
+    );
+    return () => window.clearTimeout(timer);
+  }, [introComplete, scrollTarget, currentSpreadIndex, sheets.length, normalized.flipDuration]);
+
+  // After a click: scroll the page to where the spread now showing lives.
+  const scrollToSpread = (spread) => {
+    const track = compositionRef.current?.closest(".section-2-scroll");
+    if (!track || spread < BOOK_CHAPTER_SPREAD) return;
+    const rect = track.getBoundingClientRect();
+    const distance = rect.height - window.innerHeight;
+    if (distance < 40) return;
+    const step = clampValue(spread - BOOK_CHAPTER_SPREAD, 0, contentSteps);
+    const dest = window.scrollY + rect.top + (step / contentSteps) * distance;
+    scrollStepRef.current = step;
+    setScrollTarget(BOOK_CHAPTER_SPREAD + step);
+    syncRef.current = { dest, until: performance.now() + 1600 };
+    window.scrollTo({ top: dest, behavior: "smooth" });
+  };
 
   useEffect(() => {
     setCurrentSpreadIndex((current) => clampValue(current, 0, sheets.length));
@@ -2576,7 +1912,7 @@ function FlipBook({ config }) {
   const turnPage = (direction) => {
     if (normalized.lockedDuringTurn && turning) return;
     if (direction === "forward" && currentSpreadIndex >= sheets.length) return;
-    if (direction === "backward" && currentSpreadIndex <= 0) return;
+    if (direction === "backward" && currentSpreadIndex <= minSpreadIndex) return;
 
     if (unlockTimerRef.current) {
       window.clearTimeout(unlockTimerRef.current);
@@ -2589,6 +1925,7 @@ function FlipBook({ config }) {
       ? clampValue(normalized.turnUnlockDelay, 0, normalized.flipDuration)
       : 0;
     const nextSheetIndex = direction === "forward" ? currentSpreadIndex : currentSpreadIndex - 1;
+    scrollToSpread(direction === "forward" ? currentSpreadIndex + 1 : currentSpreadIndex - 1);
     setTurning(unlockDelay > 0);
     setAnimatingSheetIndex(nextSheetIndex);
     setCurrentSpreadIndex((current) =>
@@ -2606,11 +1943,113 @@ function FlipBook({ config }) {
     }, normalized.flipDuration);
   };
 
-  const pageHeight = normalized.pageWidth * normalized.pageRatio;
+  // While the window is being resized, book transitions are off (see
+  // .is-resizing in styles.css).
+  useEffect(() => {
+    const root = document.documentElement;
+    let timer;
+    const onResize = () => {
+      root.classList.add("is-resizing");
+      window.clearTimeout(timer);
+      timer = window.setTimeout(() => root.classList.remove("is-resizing"), 200);
+    };
+    window.addEventListener("resize", onResize);
+    return () => {
+      window.removeEventListener("resize", onResize);
+      window.clearTimeout(timer);
+      root.classList.remove("is-resizing");
+    };
+  }, []);
+
+  // Open to the chapter 1 spread the first time the book comes into view,
+  // unless the visitor has already turned a page themselves.
+  useEffect(() => {
+    const composition = compositionRef.current;
+    if (!composition || typeof IntersectionObserver === "undefined") return undefined;
+
+    let flipTimer;
+    let landTimer;
+    let stopButterflies = () => {};
+    const reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    const observer = new IntersectionObserver(
+      ([entry]) => {
+        if (!entry?.isIntersecting || autoFlippedRef.current) return;
+        autoFlippedRef.current = true;
+        observer.disconnect();
+        const coverDuration = reducedMotion ? 0 : BOOK_COVER_OPEN_DURATION;
+        setCoverOpen(true);
+        landTimer = window.setTimeout(() => setCoverLanded(true), coverDuration);
+        // Butterflies sit on both pages of the chapter 1 spread and fly out
+        // once it has opened:
+        //   * over the right (rock) page, in depth between it (above the
+        //     rock) and the "Chapter 1" sheet, so that sheet and everything
+        //     in front hide them until it turns away and shows them sitting
+        //     there. That page doesn't lift on hover until they've gone;
+        //   * on the back of the "Chapter 1" sheet itself, so they ride it
+        //     over the spine and land sitting on the left page.
+        // On a phone the book is stacked: right becomes bottom, left top.
+        // They rest a moment once the sheet has landed, then take off.
+        const stacked = window.matchMedia("(max-width: 600px)").matches;
+        const chapterSheetTurnsAt =
+          BOOK_AUTO_FLIP_DELAY + coverDuration * BOOK_COVER_RIFFLE_AT + BOOK_INTRO_SHEETS * BOOK_INTRO_FLIP_STAGGER;
+        const takeOffAt = chapterSheetTurnsAt + BOOK_INTRO_FLIP_DURATION + BOOK_BUTTERFLIES_REST;
+        setButterfliesOut(true);
+        const fromRockPage = launchBookButterflies(butterfliesRef.current, {
+          area: stacked ? { x: 0, y: 0.5, width: 1, height: 0.5 } : { x: 0.5, y: 0, width: 0.5, height: 1 },
+          z: (sheets.length - BOOK_INTRO_SHEETS - 1) * BOOK_SHEET_DEPTH_STEP + BOOK_ROCK_BUTTERFLIES_LIFT,
+          onDone: () => setButterfliesOut(false),
+          launchAt: takeOffAt,
+          drift: stacked ? 0 : 1,
+          count: isLiteMode() ? 3 : 5,
+        });
+        const fromChapterPage = launchBookButterflies(sheetButterfliesRef.current, {
+          area: { x: 0, y: 0, width: 1, height: 1 },
+          launchAt: takeOffAt + 250,
+          drift: stacked ? 0 : -1,
+          count: isLiteMode() ? 3 : 5,
+        });
+        stopButterflies = () => {
+          fromRockPage();
+          fromChapterPage();
+        };
+        // Riffle through the intro sheets, then the sheet that reveals the
+        // chapter. Each step turns sheet `step` only if the book is still
+        // exactly there, so it does nothing once the visitor has turned a
+        // page themselves. It sets the state directly instead of going
+        // through turnPage: that one reads the turn lock and spread index
+        // from the last render, and while the page is still loading the
+        // timers can fire faster than React re-renders - a step then saw
+        // stale values, was refused, and the book stayed shut.
+        const flipTo = (step) => {
+          setAnimatingSheetIndex(step);
+          setCurrentSpreadIndex((current) => (current === step ? step + 1 : current));
+          flipTimer = window.setTimeout(
+            step < BOOK_INTRO_SHEETS ? () => flipTo(step + 1) : () => setAnimatingSheetIndex(null),
+            step < BOOK_INTRO_SHEETS ? BOOK_INTRO_FLIP_STAGGER : BOOK_INTRO_FLIP_DURATION,
+          );
+        };
+        flipTimer = window.setTimeout(
+          () => flipTo(0),
+          BOOK_AUTO_FLIP_DELAY + coverDuration * BOOK_COVER_RIFFLE_AT,
+        );
+      },
+      { threshold: 0.6 },
+    );
+    observer.observe(composition);
+
+    return () => {
+      observer.disconnect();
+      window.clearTimeout(flipTimer);
+      window.clearTimeout(landTimer);
+      stopButterflies();
+    };
+  }, []);
+
+  const pageHeight = normalized.pageHeight;
   const bookStyle = {
     "--book-page-width": `${normalized.pageWidth}px`,
     "--book-page-height": `${pageHeight}px`,
-    "--book-page-ratio": normalized.pageRatio,
+    "--book-page-ratio": pageHeight / normalized.pageWidth,
     "--book-scale": normalized.bookScale,
     "--book-perspective": `${normalized.perspective}px`,
     "--book-tilt-x": `${normalized.tiltX}deg`,
@@ -2619,30 +2058,41 @@ function FlipBook({ config }) {
     "--book-hover-angle": `${normalized.hoverLiftAngle}deg`,
     "--book-hover-forward-angle": `${-normalized.hoverLiftAngle}deg`,
     "--book-hover-backward-angle": `${-180 + normalized.hoverLiftAngle}deg`,
+    "--book-cover-duration": `${BOOK_COVER_OPEN_DURATION}ms`,
   };
 
   return (
     <div className="book-shell" style={bookStyle}>
-      <div className="book-composition">
+      <div
+        className={[
+          "book-composition",
+          coverOpen ? "" : "is-cover-closed",
+          coverLanded ? "" : "is-cover-shut",
+          butterfliesOut ? "is-butterflies-out" : "",
+        ]
+          .filter(Boolean)
+          .join(" ")}
+        ref={compositionRef}
+      >
         <div className="book-decoration-layer" aria-hidden="true">
           <img
             className="book-gold-corner book-gold-corner-top-left"
-            src="/gold-1.svg"
+            src="/gold-1.svg" loading="lazy" decoding="async"
             alt=""
           />
           <img
             className="book-gold-corner book-gold-corner-top-right"
-            src="/gold-1.svg"
+            src="/gold-1.svg" loading="lazy" decoding="async"
             alt=""
           />
           <img
             className="book-gold-corner book-gold-corner-bottom-left"
-            src="/gold-2.svg"
+            src="/gold-2.svg" loading="lazy" decoding="async"
             alt=""
           />
           <img
             className="book-gold-corner book-gold-corner-bottom-right"
-            src="/gold-2.svg"
+            src="/gold-2.svg" loading="lazy" decoding="async"
             alt=""
           />
           <div className="book-stage-backplate" />
@@ -2651,30 +2101,35 @@ function FlipBook({ config }) {
           <div className="decoration-book decoration-book-right" />
           <div className="decoration-book decoration-book-bottom" />
           <div className="decoration-book decoration-book-bottom-2" />
-          <div className="decoration-book decoration-book-bottom-3" />
+          {/* The spine tab, in halves: each one turns with its own side. */}
+          <div className="decoration-book decoration-book-tab decoration-book-tab-left" />
+          <div className="decoration-book decoration-book-tab decoration-book-tab-right" />
         </div>
         <div className="book-stage" aria-label="Flip book">
-          <div className="book-stage-group book-stage-group-left" aria-hidden="true">
-            <div className="book-skill-layout">
-              <div className="book-skill-art book-skill-art-chapter">
-                <img src="/book-skill-chapter.svg" alt="" />
-              </div>
-              <div className="book-skill-art book-skill-art-list">
-                <img src="/book-skill-list.svg" alt="" />
-              </div>
-              <div className="book-skill-art book-skill-art-imagery">
-                <img src="/book-skill-imagery.svg" alt="" />
-              </div>
-            </div>
-          </div>
+          <div className="book-stage-group book-stage-group-left" aria-hidden="true" />
           <div className="book-stage-group book-stage-group-right" aria-hidden="true" />
           {sheets.map((sheet, index) => {
             const flipped = index < currentSpreadIndex;
             const activeForward = index === currentSpreadIndex;
             const activeBackward = index === currentSpreadIndex - 1;
-            const interactive = !turning && (activeForward || activeBackward);
+            // After chapter 1 is revealed, the intro sheets stay flipped for good.
+            const canFlipBack = activeBackward && currentSpreadIndex > minSpreadIndex;
+            const interactive = coverLanded && !turning && (activeForward || canFlipBack);
             const zIndex = flipped ? index + 1 : sheets.length - index + sheets.length;
             const direction = activeForward ? "forward" : "backward";
+            // Once no page is turning, sheets fully covered by others are
+            // hidden so the browser stops compositing them. The two either
+            // side of the open spread stay, since a hovered page lifts and
+            // shows the one underneath. Any turn shows them all again
+            // (a fast scroll can have several sheets in flight at once).
+            const settled = animatingSheetIndex === null;
+            const buried = settled && (index < currentSpreadIndex - 2 || index > currentSpreadIndex + 1);
+            // Pages that can actually be seen run their animations: the
+            // front of the sheet on the right, the back of the one on the left.
+            const turningNearby = !settled && Math.abs(index - currentSpreadIndex) <= 2;
+            const liveFront = turningNearby || (settled && index === currentSpreadIndex);
+            const liveBack = turningNearby || (settled && index === currentSpreadIndex - 1);
+            const live = liveFront || liveBack;
 
             return (
               <button
@@ -2685,12 +2140,20 @@ function FlipBook({ config }) {
                   activeForward ? "is-active-forward" : "",
                   activeBackward ? "is-active-backward" : "",
                   animatingSheetIndex === index ? "is-animating" : "",
+                  buried ? "is-buried" : "",
+                  live ? "is-live" : "",
                 ]
                   .filter(Boolean)
                   .join(" ")}
                 type="button"
                 disabled={!interactive}
-                style={{ zIndex }}
+                style={{
+                  zIndex,
+                  "--sheet-depth": `${(sheets.length - index) * BOOK_SHEET_DEPTH_STEP}px`,
+                  "--sheet-flipped-depth": `${(index + 1) * BOOK_SHEET_DEPTH_STEP}px`,
+                  "--sheet-flip-duration":
+                    index < BOOK_CHAPTER_SPREAD ? `${BOOK_INTRO_FLIP_DURATION}ms` : undefined,
+                }}
                 onClick={interactive ? () => turnPage(direction) : undefined}
                 aria-label={activeForward ? "Flip page forward" : "Flip page backward"}
               >
@@ -2699,29 +2162,95 @@ function FlipBook({ config }) {
                   page={sheet.front}
                   pageNumber={sheet.frontPageNumber}
                   side="front"
+                  live={liveFront}
                 />
                 <BookFace
                   className="book-face book-face-back"
                   page={sheet.back}
                   pageNumber={sheet.backPageNumber}
                   side="back"
+                  live={liveBack}
                 />
+                {index === BOOK_INTRO_SHEETS ? (
+                  <div className="sheet-butterflies" ref={sheetButterfliesRef} aria-hidden="true" />
+                ) : null}
               </button>
             );
           })}
+          <BookCover
+            open={coverOpen}
+            done={introComplete}
+            depth={(sheets.length + 1) * BOOK_SHEET_DEPTH_STEP}
+          />
+          <div className="book-butterflies" ref={butterfliesRef} aria-hidden="true" />
+          <ChapterEyes active={introComplete && currentSpreadIndex === BOOK_CHAPTER_SPREAD} />
         </div>
       </div>
     </div>
   );
 }
 
-function BookFace({ className, page, pageNumber, side }) {
+// The book's front cover, hinged at the spine like the pages. Its outside
+// (closed book: brown board, embossed frame, gold corners) lies over the
+// right-hand pages; its inside is drawn like the open book's left half, so
+// once it has swung over it matches the static decoration beneath it. After
+// the intro (done) the static decoration takes over and the cover is hidden.
+// Corners only used in one layout are hidden by CSS in the other (phones
+// stack the book vertically and flip upwards).
+function BookCover({ open, done, depth }) {
+  const corner = (name, src) => (
+    <img className={`book-cover-corner book-cover-corner-${name}`} src={src} decoding="async" alt="" draggable="false" />
+  );
+  return (
+    <div
+      className={["book-cover", open ? "is-open" : "", done ? "is-done" : ""].filter(Boolean).join(" ")}
+      style={{ "--cover-depth": `${depth}px` }}
+      aria-hidden="true"
+    >
+      {/* Paint order inside a face is DOM order. Outside, the corners go
+          under the board so only their tips show; inside they sit on the
+          board but under the page, like the open book's. The faces swap at 90deg, so the corners
+          change sides mid-swing with no jump. */}
+      <div className="book-cover-face book-cover-front">
+        <div className="decoration-book decoration-book-tab book-cover-front-tab" />
+        {corner("top-right", "/gold-1.svg")}
+        {corner("bottom-left", "/gold-2.svg")}
+        {corner("bottom-right", "/gold-2.svg")}
+        <div className="book-cover-board">
+          <div className="book-cover-frame" />
+          <p className="book-cover-title">
+            <span>
+              Book of
+              <br />
+              Dani’s
+              <br />
+              works
+            </span>
+          </p>
+        </div>
+      </div>
+      <div className="book-cover-face book-cover-back">
+        <div className="book-cover-edge book-cover-edge-1" />
+        <div className="book-cover-edge book-cover-edge-2" />
+        <div className="decoration-book decoration-book-tab book-cover-tab" />
+        <div className="book-cover-board" />
+        {corner("top-left", "/gold-1.svg")}
+        {corner("top-right-inside", "/gold-1.svg")}
+        {corner("bottom-left-inside", "/gold-2.svg")}
+        <div className="book-cover-page" />
+      </div>
+    </div>
+  );
+}
+
+function BookFace({ className, page, pageNumber, side, live = true }) {
   const contentType = page?.contentType || "image";
   const hasImage = contentType === "image" && Boolean(page?.imageUrl);
-  const showVectorBenderUi = pageNumber === 1 && side === "front";
-  const showPageSaverFront = pageNumber === 3 && side === "front";
-  const showPageSaverBack = pageNumber === 4 && side === "back";
-  const showPageSaver = showPageSaverFront || showPageSaverBack;
+  // Opening spread and intro sheets are blank; the flip after them reveals the
+  // chapter title next to the Rive illustration page.
+  const contentPageNumber = pageNumber - BOOK_INTRO_SHEETS * 2;
+  const showChapterTitle = contentPageNumber === BOOK_CHAPTER_PAGE && side === "back";
+  const showVectorBenderUi = contentPageNumber === BOOK_ILLUSTRATIONS_PAGE && side === "front";
   const handleRockMetafyEnter = showVectorBenderUi ? () => setRockMetafyHoverState(true) : undefined;
   const handleRockMetafyLeave = showVectorBenderUi ? () => setRockMetafyHoverState(false) : undefined;
 
@@ -2733,7 +2262,10 @@ function BookFace({ className, page, pageNumber, side }) {
         `book-page-${pageNumber}`,
         `book-page-${side}`,
         `book-page-${side}-${pageNumber}`,
+        showChapterTitle ? "book-page-chapter" : "",
+        showVectorBenderUi ? "book-page-illustrations" : "",
         hasImage ? "has-image" : "",
+        live ? "is-live" : "",
       ]
         .filter(Boolean)
         .join(" ")}
@@ -2746,22 +2278,471 @@ function BookFace({ className, page, pageNumber, side }) {
       onFocus={handleRockMetafyEnter}
       onBlur={handleRockMetafyLeave}
     >
-      {showVectorBenderUi ? <VectorBenderPageUi /> : null}
-      {showPageSaver ? <PageSaverDecoration side={showPageSaverBack ? "back" : "front"} /> : null}
-      {!showVectorBenderUi && !hasImage ? <div className="book-page-label">{page?.label}</div> : null}
+      {showVectorBenderUi ? <VectorBenderPageUi live={live} /> : null}
+      {showChapterTitle ? (
+        <img
+          className="book-chapter-frame"
+          src={`${import.meta.env.BASE_URL}book-chapter-frame.webp`} loading="lazy" decoding="async"
+          alt=""
+          aria-hidden="true"
+          draggable="false"
+        />
+      ) : null}
+      {showChapterTitle ? <BookChapterTitle /> : null}
     </div>
   );
 }
 
-function PageSaverDecoration({ side = "front" }) {
+// Draggable Rive eyes with simple physics, piled on the chapter-title page
+// (ported from the VectorBender site). eyes.riv has one "Eyes" artboard that
+// nests all seven eyes; its view model has x1..y7 for their positions. One
+// Rive instance draws them all on one canvas over the page, and the physics
+// loop writes each eye's position into the view model. The empty
+// .chapter-eye divs on top are only hit targets for dragging.
+const CHAPTER_EYES_SRC = `${import.meta.env.BASE_URL}eyes.riv`;
+const CHAPTER_EYE_COUNT = 7;
+// Each eye artboard is 174 units square.
+const CHAPTER_EYE_ARTBOARD_SIZE = 174;
+// Collision radius as a share of the eye's size (the eyes are round).
+const CHAPTER_EYE_RADIUS = 0.49;
+// Eye size: a share of the page width, within these limits (px).
+const CHAPTER_EYE_PAGE_SHARE = 1 / 5.5;
+const CHAPTER_EYE_MIN_SIZE = 56;
+const CHAPTER_EYE_MAX_SIZE = 110;
+// How many times per frame overlapping eyes are pushed apart. More passes
+// keep a tightly squeezed pile from sinking into itself.
+const CHAPTER_EYE_SOLVER_PASSES = 10;
+// How much the held eye gives way when it collides (0 = not at all, it
+// ploughs through anything; 1 = as much as a free eye).
+const CHAPTER_EYE_HELD_GIVE = 0.2;
+// Frames of (almost) no movement before the physics loop goes to sleep.
+const CHAPTER_EYES_SLEEP_AFTER_FRAMES = 90;
+
+function getChapterEyeSize(playground) {
+  return clampValue(
+    Math.round(playground.clientWidth * CHAPTER_EYE_PAGE_SHARE),
+    CHAPTER_EYE_MIN_SIZE,
+    CHAPTER_EYE_MAX_SIZE,
+  );
+}
+
+// Where each eye starts: in a loose column above the page, so they rain in.
+function getChapterEyeSpawn(index, count, width, eyeSize) {
+  const columns = Math.min(6, Math.max(4, Math.ceil(Math.sqrt(count || 1))));
+  const row = Math.floor(index / columns);
+  const column = index % columns;
+  const centeredColumn = column - (columns - 1) / 2;
+  const unit = eyeSize / 72;
+  return {
+    x: clampValue(width / 2 - eyeSize / 2 + (centeredColumn * 18 + (row % 2) * 10) * unit, 0, width - eyeSize),
+    y: (-230 - row * 86 - column * 14) * unit,
+    vx: centeredColumn * 4 * unit,
+  };
+}
+
+function constrainChapterEye(eye, maxX, maxY, eyeSize) {
+  if (eye.x < 0) {
+    eye.x = 0;
+    eye.vx = Math.abs(eye.vx) * 0.55;
+  } else if (eye.x > maxX) {
+    eye.x = maxX;
+    eye.vx = -Math.abs(eye.vx) * 0.55;
+  }
+
+  if (eye.y < -eyeSize && eye.vy < 0) {
+    eye.y = -eyeSize;
+    eye.vy = Math.abs(eye.vy) * 0.4;
+  } else if (eye.y > maxY) {
+    eye.y = maxY;
+    eye.vy = -Math.abs(eye.vy) * 0.28;
+    eye.vx *= 0.62;
+    if (Math.abs(eye.vy) < 18) eye.vy = 0;
+    if (Math.abs(eye.vx) < 4) eye.vx = 0;
+  }
+}
+
+// Moves the held eye out of every eye it overlaps, without moving those.
+function blockHeldChapterEye(held, eyes, eyeSize) {
+  eyes.forEach((other) => {
+    if (other === held) return;
+    const dx = held.x - other.x;
+    const dy = held.y - other.y;
+    const distance = Math.hypot(dx, dy) || 0.001;
+    const minDistance = 2 * CHAPTER_EYE_RADIUS * eyeSize;
+    if (distance >= minDistance) return;
+    held.x += (dx / distance) * (minDistance - distance);
+    held.y += (dy / distance) * (minDistance - distance);
+  });
+}
+
+function resolveChapterEyeCollisions(eyes, eyeSize) {
+  for (let firstIndex = 0; firstIndex < eyes.length; firstIndex += 1) {
+    for (let secondIndex = firstIndex + 1; secondIndex < eyes.length; secondIndex += 1) {
+      const first = eyes[firstIndex];
+      const second = eyes[secondIndex];
+      // How much of the push each eye takes. The held eye takes a little
+      // (CHAPTER_EYE_HELD_GIVE): it shoves the others aside, but a pile that
+      // is wedged against a wall pushes back and stops it.
+      const firstMass = first.dragging ? CHAPTER_EYE_HELD_GIVE : 1;
+      const secondMass = second.dragging ? CHAPTER_EYE_HELD_GIVE : 1;
+
+      const dx = second.x - first.x;
+      const dy = second.y - first.y;
+      let distance = Math.hypot(dx, dy);
+      let normalX;
+      let normalY;
+      if (distance < 0.5) {
+        // Two eyes on (almost) the same spot have no direction to part in;
+        // without one they stay fused. Send the second one up and to a side.
+        distance = 0;
+        normalX = secondIndex % 2 ? 0.35 : -0.35;
+        normalY = -0.937;
+      } else {
+        normalX = dx / distance;
+        normalY = dy / distance;
+      }
+      const minDistance = 2 * CHAPTER_EYE_RADIUS * eyeSize;
+      if (distance >= minDistance) continue;
+
+      const correction = (minDistance - distance) / (firstMass + secondMass);
+      first.x -= normalX * correction * firstMass;
+      first.y -= normalY * correction * firstMass;
+      second.x += normalX * correction * secondMass;
+      second.y += normalY * correction * secondMass;
+
+      // Bounce. The held eye's speed is the pointer's, so it is not changed.
+      const firstBounce = first.dragging ? 0 : 1;
+      const secondBounce = second.dragging ? 0 : 1;
+      const normalVelocity = (second.vx - first.vx) * normalX + (second.vy - first.vy) * normalY;
+      if (normalVelocity < 0 && firstBounce + secondBounce > 0) {
+        const impulse = (-(1 + 0.34) * normalVelocity) / (firstBounce + secondBounce);
+        first.vx -= impulse * normalX * firstBounce;
+        first.vy -= impulse * normalY * firstBounce;
+        second.vx += impulse * normalX * secondBounce;
+        second.vy += impulse * normalY * secondBounce;
+      }
+
+      first.vx *= 0.992;
+      first.vy *= 0.992;
+      second.vx *= 0.992;
+      second.vy *= 0.992;
+    }
+  }
+}
+
+// `active`: the book is open at the chapter page. The eyes are dropped in the
+// first time that happens (once the page has landed); while the page is
+// covered or off screen they are hidden and everything is paused.
+function ChapterEyes({ active }) {
+  const playgroundRef = useRef(null);
+  const canvasRef = useRef(null);
+  const nodesRef = useRef([]);
+  const riveRef = useRef(null);
+  // [x, y] view model numbers per eye.
+  const positionsRef = useRef([]);
+  const eyesRef = useRef([]);
+  const eyeSizeRef = useRef(72);
+  const wakeRef = useRef(() => {});
+  const [started, setStarted] = useState(false);
+  const [ready, setReady] = useState(false);
+  const [inView, setInView] = useState(true);
+  const running = active && started && inView;
+
+  useEffect(() => {
+    if (!active || started) return undefined;
+    const timer = window.setTimeout(() => setStarted(true), BOOK_INTRO_FLIP_DURATION);
+    return () => window.clearTimeout(timer);
+  }, [active, started]);
+
+  useEffect(() => {
+    const playground = playgroundRef.current;
+    if (!playground || typeof IntersectionObserver === "undefined") return undefined;
+    const observer = new IntersectionObserver(([entry]) => setInView(Boolean(entry?.isIntersecting)), {
+      threshold: 0.01,
+    });
+    observer.observe(playground);
+    return () => observer.disconnect();
+  }, []);
+
+  useEffect(() => {
+    if (!started) return undefined;
+    const playground = playgroundRef.current;
+    let rive = null;
+    let cancelled = false;
+    // From the shared cache: usually already parsed (preloadRiveFiles).
+    loadRiveFile(CHAPTER_EYES_SRC).then((riveFile) => {
+      if (cancelled) return;
+      rive = new Rive({
+        riveFile,
+        canvas: canvasRef.current,
+        // The shared context, already warmed up (preloadRiveFiles).
+        useOffscreenRenderer: true,
+        artboard: "Eyes",
+        stateMachines: "State Machine 1",
+        autoplay: true,
+        autoBind: true,
+        shouldDisableRiveListeners: true,
+        onLoad: () => {
+          if (cancelled) return;
+          const viewModel = rive.viewModelInstance;
+          positionsRef.current = Array.from({ length: CHAPTER_EYE_COUNT }, (_, index) => [
+            viewModel?.number(`x${index + 1}`),
+            viewModel?.number(`y${index + 1}`),
+          ]);
+          const width = playground.clientWidth;
+          const eyeSize = getChapterEyeSize(playground);
+          eyesRef.current = Array.from({ length: CHAPTER_EYE_COUNT }, (_, index) => ({
+            ...getChapterEyeSpawn(index, CHAPTER_EYE_COUNT, width, eyeSize),
+            vy: 0,
+            dragging: false,
+          }));
+          riveRef.current = rive;
+          setReady(true);
+        },
+        onLoadError: (error) => console.error("Failed to load eyes.riv", error),
+      });
+    }, (error) => console.error("Failed to load eyes.riv", error));
+    return () => {
+      cancelled = true;
+      riveRef.current = null;
+      rive?.cleanup();
+    };
+  }, [started]);
+
+  // Physics loop. Sleeps once the pile has settled; wakeRef restarts it.
+  useEffect(() => {
+    const playground = playgroundRef.current;
+    const canvas = canvasRef.current;
+    const rive = riveRef.current;
+    if (!running || !ready || !playground || !rive) return undefined;
+
+    let frame = 0;
+    let lastTime = performance.now();
+    let calmFrames = 0;
+
+    // Page px -> eye artboard units.
+    let unitsPerPx = 1;
+    const place = (eye, index) => {
+      const node = nodesRef.current[index];
+      if (node) node.style.transform = `translate3d(${eye.x.toFixed(2)}px, ${eye.y.toFixed(2)}px, 0)`;
+      const [x, y] = positionsRef.current[index] ?? [];
+      if (x) x.value = eye.x * unitsPerPx;
+      if (y) y.value = eye.y * unitsPerPx;
+    };
+
+    const tick = (time) => {
+      frame = 0;
+      const eyes = eyesRef.current;
+      const eyeSize = eyeSizeRef.current;
+      const dt = Math.min((time - lastTime) / 1000, 0.032);
+      lastTime = time;
+      const maxX = playground.clientWidth - eyeSize;
+      const maxY = playground.clientHeight - eyeSize;
+      const before = eyes.map((eye) => eye.x + eye.y);
+
+      eyes.forEach((eye) => {
+        if (!eye.dragging) {
+          eye.vy += 980 * dt;
+          eye.x += eye.vx * dt;
+          eye.y += eye.vy * dt;
+          eye.vx *= 0.998;
+          eye.vy *= 0.998;
+        } else {
+          // The held eye heads for the pointer, at most half an eye per
+          // frame: a fast drag then sweeps through the pile, pushing it,
+          // instead of jumping over it or landing on top of another eye.
+          const toX = eye.targetX - eye.x;
+          const toY = eye.targetY - eye.y;
+          const reach = Math.hypot(toX, toY);
+          const step = Math.min(reach, eyeSize * 0.5);
+          if (reach > 0) {
+            eye.x += (toX / reach) * step;
+            eye.y += (toY / reach) * step;
+          }
+        }
+        constrainChapterEye(eye, maxX, maxY, eyeSize);
+      });
+      for (let iteration = 0; iteration < CHAPTER_EYE_SOLVER_PASSES; iteration += 1) {
+        resolveChapterEyeCollisions(eyes, eyeSize);
+        eyes.forEach((eye) => constrainChapterEye(eye, maxX, maxY, eyeSize));
+      }
+      // Whatever the held eye still overlaps has nowhere left to go (it is
+      // wedged against a wall or the rest of the pile), so the held eye is
+      // the one that gives way: it stops against the pile instead of being
+      // dragged through it.
+      const held = eyes.find((eye) => eye.dragging);
+      if (held) {
+        for (let pass = 0; pass < 4; pass += 1) {
+          blockHeldChapterEye(held, eyes, eyeSize);
+          held.x = clampValue(held.x, 0, maxX);
+          held.y = clampValue(held.y, 0, maxY);
+        }
+      }
+      eyes.forEach(place);
+
+      const moved = eyes.reduce((most, eye, index) => Math.max(most, Math.abs(eye.x + eye.y - before[index])), 0);
+      const dragging = eyes.some((eye) => eye.dragging);
+      calmFrames = moved < 0.05 && !dragging ? calmFrames + 1 : 0;
+      if (calmFrames < CHAPTER_EYES_SLEEP_AFTER_FRAMES) frame = requestAnimationFrame(tick);
+    };
+
+    const wake = () => {
+      calmFrames = 0;
+      if (!frame) {
+        lastTime = performance.now();
+        frame = requestAnimationFrame(tick);
+      }
+    };
+    wakeRef.current = wake;
+
+    // Size the canvas and eyes to the page. The artboard is laid out to the
+    // canvas (Fit.Layout) at a scale where one eye artboard is eyeSize px.
+    const resize = () => {
+      const width = playground.clientWidth;
+      const height = playground.clientHeight;
+      const eyeSize = getChapterEyeSize(playground);
+      const scale = eyeSize / CHAPTER_EYE_ARTBOARD_SIZE;
+      const dpr = Math.min(window.devicePixelRatio || 1, 2);
+      eyeSizeRef.current = eyeSize;
+      unitsPerPx = 1 / scale;
+      playground.style.setProperty("--chapter-eye-size", `${eyeSize}px`);
+      canvas.width = Math.round(width * dpr);
+      canvas.height = Math.round(height * dpr);
+      rive.devicePixelRatioUsed = dpr;
+      rive.layout = new Layout({ fit: Fit.Layout, layoutScaleFactor: scale });
+      rive.artboardWidth = width / scale;
+      rive.artboardHeight = height / scale;
+      eyesRef.current.forEach((eye, index) => {
+        eye.x = clampValue(eye.x, 0, Math.max(0, width - eyeSize));
+        place(eye, index);
+      });
+      wake();
+    };
+    const resizeObserver = new ResizeObserver(resize);
+    resizeObserver.observe(playground);
+
+    wake();
+    return () => {
+      cancelAnimationFrame(frame);
+      resizeObserver.disconnect();
+      wakeRef.current = () => {};
+    };
+  }, [running, ready]);
+
+  // The eyes only run while they can be seen. Rive advances a state machine
+  // from inside its render loop, so stopping that loop freezes the state
+  // machine too and restarting it carries on from exactly where it was.
+  useEffect(() => {
+    const rive = riveRef.current;
+    if (!rive || !ready) return;
+    if (running) rive.startRendering();
+    else rive.stopRendering();
+  }, [running, ready]);
+
+  const startDrag = (event, index) => {
+    const playground = playgroundRef.current;
+    const eye = eyesRef.current[index];
+    if (!playground || !eye) return;
+
+    event.preventDefault();
+    event.stopPropagation();
+    const target = event.currentTarget;
+    try {
+      target.setPointerCapture?.(event.pointerId);
+    } catch {
+      // No capture (e.g. the pointer is already gone); the window listeners
+      // below still follow the drag.
+    }
+    target.classList.add("is-dragging");
+
+    // The book is scaled and tilted, so screen pixels are not page pixels.
+    const bounds = playground.getBoundingClientRect();
+    const scaleX = bounds.width ? playground.clientWidth / bounds.width : 1;
+    const scaleY = bounds.height ? playground.clientHeight / bounds.height : 1;
+    const toLocal = (clientX, clientY) => ({
+      x: (clientX - bounds.left) * scaleX,
+      y: (clientY - bounds.top) * scaleY,
+    });
+    const grab = toLocal(event.clientX, event.clientY);
+    const offset = { x: grab.x - eye.x, y: grab.y - eye.y };
+    let last = { ...grab, time: performance.now() };
+
+    eye.dragging = true;
+    eye.targetX = eye.x;
+    eye.targetY = eye.y;
+    eye.vx = 0;
+    eye.vy = 0;
+    wakeRef.current();
+
+    const move = (moveEvent) => {
+      if (moveEvent.pointerId !== event.pointerId) return;
+      moveEvent.preventDefault();
+      const eyeSize = eyeSizeRef.current;
+      const point = toLocal(moveEvent.clientX, moveEvent.clientY);
+      const now = performance.now();
+      const dt = Math.max((now - last.time) / 1000, 0.001);
+      eye.targetX = clampValue(point.x - offset.x, 0, playground.clientWidth - eyeSize);
+      eye.targetY = clampValue(point.y - offset.y, 0, playground.clientHeight - eyeSize);
+      eye.vx = (point.x - last.x) / dt;
+      eye.vy = (point.y - last.y) / dt;
+      last = { ...point, time: now };
+      wakeRef.current();
+    };
+    const stop = (stopEvent) => {
+      if (stopEvent.pointerId !== event.pointerId) return;
+      eye.dragging = false;
+      eye.vx = clampValue(eye.vx, -1200, 1200);
+      eye.vy = clampValue(eye.vy, -1200, 1200);
+      target.classList.remove("is-dragging");
+      try {
+        target.releasePointerCapture?.(event.pointerId);
+      } catch {
+        // Capture is already gone if the browser cancelled the gesture.
+      }
+      window.removeEventListener("pointermove", move);
+      window.removeEventListener("pointerup", stop);
+      window.removeEventListener("pointercancel", stop);
+      wakeRef.current();
+    };
+    window.addEventListener("pointermove", move, { passive: false });
+    window.addEventListener("pointerup", stop);
+    window.addEventListener("pointercancel", stop);
+  };
+
   return (
-    <div className={`book-page-saver book-page-saver-${side}`} aria-hidden="true">
-      <img src="/page-saver.svg" alt="" />
+    <div
+      ref={playgroundRef}
+      className={active && started ? "chapter-eyes is-active" : "chapter-eyes"}
+      aria-hidden="true"
+      data-lenis-prevent
+    >
+      <canvas ref={canvasRef} className="chapter-eyes-canvas" />
+      {ready
+        ? eyesRef.current.map((_, index) => (
+            <div
+              key={index}
+              className="chapter-eye"
+              ref={(node) => {
+                nodesRef.current[index] = node;
+              }}
+              onPointerDown={(event) => startDrag(event, index)}
+            />
+          ))
+        : null}
     </div>
   );
 }
 
-function VectorBenderPageUi() {
+function BookChapterTitle() {
+  return (
+    <div className="book-chapter-title">
+      <p className="book-chapter-label">Chapter 1</p>
+      <h2 className="book-chapter-heading">Interactive motion showcase</h2>
+    </div>
+  );
+}
+
+function VectorBenderPageUi({ live = true }) {
   const illustrationRows = Array.from({ length: 7 }, (_, index) => index);
 
   return (
@@ -2779,90 +2760,36 @@ function VectorBenderPageUi() {
             </p>
           ))}
         </div>
-        <RockMetafyRive />
-      </div>
-      <div className="vector-bender-meta-row">
-        <span>Illustration made by</span>
-        <span className="vector-bender-dots" aria-hidden="true" />
-        <span className="vector-bender-link">Metafy</span>
-      </div>
-      <div className="vector-bender-meta-row">
-        <span>Animation made by</span>
-        <span className="vector-bender-dots" aria-hidden="true" />
-        <span className="vector-bender-link">Me of course</span>
+        <RockMetafyRive active={live} />
       </div>
     </div>
   );
 }
 
-function RockMetafyRive() {
+// The rock on the illustrations page. The book keeps every page mounted, so
+// `active` (its page is the one showing or turning) decides when it draws.
+function RockMetafyRive({ active = true }) {
   const wrapperRef = useRef(null);
-  const canvasRef = useRef(null);
-
-  useEffect(() => {
-    const canvas = canvasRef.current;
-    if (!canvas) return undefined;
-
-    let riveInstance;
-    let observer;
-    let visibilityCleanup;
-    const riveSrc = `${import.meta.env.BASE_URL}rock-metafy.riv`;
-    const visibilityTarget = wrapperRef.current || canvas;
-
-    const sizeCanvas = () => {
-      riveInstance?.resizeDrawingSurfaceToCanvas(getCanvasRenderRatio());
-    };
-
-    sizeCanvas();
-    riveInstance = new Rive({
-      src: riveSrc,
-      canvas,
-      artboard: "Rock-2",
-      stateMachines: "Interaction",
-      autoplay: true,
-      autoBind: true,
-      shouldDisableRiveListeners: true,
-      layout: new Layout({
-        fit: Fit.Contain,
-        alignment: Alignment.Center,
-      }),
-      onLoad: () => {
-        sizeCanvas();
-        riveInstance.resizeDrawingSurfaceToCanvas(getCanvasRenderRatio());
-        setRivePlayback(riveInstance, isElementVisibleInViewport(visibilityTarget) && !document.hidden);
-
-        const controller = createRiveController(riveInstance);
-        if (riveInstance.viewModelCount > 0) {
-          controller.bindViewModel("ViewModel1");
-          controller.setProperty("booleanProperty", window.rockMetafyHoverState ?? false);
-        }
-        window.rockMetafyRive = controller;
-        window.dispatchEvent(new CustomEvent("rock-metafy-rive-ready"));
-      },
-      onLoadError: (error) => {
-        console.error("Failed to load rock-metafy.riv", error);
-      },
-    });
-
-    observer = new ResizeObserver(sizeCanvas);
-    observer.observe(canvas);
-    visibilityCleanup = observeRiveVisibility(visibilityTarget, () => riveInstance);
-
-    return () => {
-      observer?.disconnect();
-      visibilityCleanup?.();
-      if (window.rockMetafyRive?.rive === riveInstance) {
-        delete window.rockMetafyRive;
+  useRive(wrapperRef, {
+    src: `${import.meta.env.BASE_URL}rock-metafy.riv`,
+    artboard: "Rock-2",
+    stateMachines: "Interaction",
+    className: "vector-bender-rive-canvas",
+    active,
+    onLoad: (rive) => {
+      const controller = createRiveController(rive);
+      if (rive.viewModelCount > 0) {
+        controller.bindViewModel("ViewModel1");
+        controller.setProperty("booleanProperty", window.rockMetafyHoverState ?? false);
       }
-      riveInstance?.cleanup();
-    };
-  }, []);
-
-  return (
-    <div ref={wrapperRef} className="vector-bender-rive-wrap">
-      <canvas ref={canvasRef} className="vector-bender-rive-canvas" />
-    </div>
-  );
+      window.rockMetafyRive = controller;
+      window.dispatchEvent(new CustomEvent("rock-metafy-rive-ready"));
+    },
+    onUnload: (rive) => {
+      if (window.rockMetafyRive?.rive === rive) delete window.rockMetafyRive;
+    },
+  });
+  return <div ref={wrapperRef} className="vector-bender-rive-wrap" />;
 }
 
 function getBookRiveMetadata(rive) {
@@ -3061,395 +2988,6 @@ function BookColorField({ label, value, onChange }) {
         <input type="text" value={value} onChange={(event) => onChange(event.target.value)} />
       </span>
     </div>
-  );
-}
-
-function SliceModeField({ label, value, onChange }) {
-  return (
-    <div className="slice-dev-mode-row">
-      <span>{label}</span>
-      <select value={value} onChange={(event) => onChange(event.target.value)}>
-        <option value="fixed">Fixed</option>
-        <option value="stretch">Stretch</option>
-        <option value="repeat">Repeat</option>
-      </select>
-    </div>
-  );
-}
-
-function SliceDevPanel({ config, setConfig, guidesVisible, setGuidesVisible, editBreakpointId, setEditBreakpointId }) {
-  const [hidden, setHidden] = useState(true);
-  const [message, setMessage] = useState("");
-  const [panelPosition, setPanelPosition] = useState(() => {
-    try {
-      const saved = window.localStorage.getItem("slice-dev-panel-position");
-      return saved ? clampPanelPosition(JSON.parse(saved)) : { x: 16, y: 16 };
-    } catch {
-      return { x: 16, y: 16 };
-    }
-  });
-  const normalized = normalizeSliceConfig(config);
-  const activeSliceConfig = getSliceVariantForWidth(config, Number.POSITIVE_INFINITY, editBreakpointId);
-  const activeBreakpoint = normalized.breakpoints.find((breakpoint) => breakpoint.id === editBreakpointId);
-
-  useEffect(() => {
-    setGuidesVisible(normalized.showGuides);
-  }, [normalized.showGuides, setGuidesVisible]);
-
-  useEffect(() => {
-    if (editBreakpointId !== "base" && !normalized.breakpoints.some((breakpoint) => breakpoint.id === editBreakpointId)) {
-      setEditBreakpointId("base");
-    }
-  }, [editBreakpointId, normalized.breakpoints, setEditBreakpointId]);
-
-  useEffect(() => {
-    window.localStorage.setItem("slice-dev-panel-position", JSON.stringify(panelPosition));
-  }, [panelPosition]);
-
-  const updateConfig = (patch) => {
-    setConfig((currentConfig) => normalizeSliceConfig({ ...currentConfig, ...patch }));
-  };
-  const updateActiveSlice = (patch) => {
-    setConfig((currentConfig) => updateSliceVariant(currentConfig, editBreakpointId, patch));
-  };
-  const updateBreakpoint = (patch) => {
-    if (!activeBreakpoint) return;
-    updateConfig({
-      breakpoints: normalized.breakpoints.map((breakpoint) =>
-        breakpoint.id === activeBreakpoint.id ? { ...breakpoint, ...patch } : breakpoint,
-      ),
-    });
-  };
-  const addBreakpoint = () => {
-    const existingWidths = normalized.breakpoints.map((breakpoint) => breakpoint.maxWidth);
-    const fallbackWidth = existingWidths.includes(700) ? 360 : 700;
-    const nextBreakpoint = normalizeSliceBreakpoint(
-      {
-        id: `slice-bp-${Date.now()}`,
-        label: `<= ${fallbackWidth}px`,
-        maxWidth: fallbackWidth,
-        xGuides: activeSliceConfig.xGuides,
-        yGuides: activeSliceConfig.yGuides,
-        columnModes: activeSliceConfig.columnModes,
-        rowModes: activeSliceConfig.rowModes,
-      },
-      normalized.breakpoints.length,
-      normalized.sourceWidth,
-      normalized.sourceHeight,
-      activeSliceConfig.xGuides,
-      activeSliceConfig.yGuides,
-      activeSliceConfig.columnModes,
-      activeSliceConfig.rowModes,
-    );
-
-    updateConfig({ breakpoints: [...normalized.breakpoints, nextBreakpoint] });
-    setEditBreakpointId(nextBreakpoint.id);
-  };
-  const removeActiveBreakpoint = () => {
-    if (!activeBreakpoint) return;
-    updateConfig({ breakpoints: normalized.breakpoints.filter((breakpoint) => breakpoint.id !== activeBreakpoint.id) });
-    setEditBreakpointId("base");
-  };
-  const addGuide = (axis) => {
-    if (axis === "x") {
-      const nextGuide = Math.round(activeSliceConfig.sourceWidth / 2);
-      updateActiveSlice({ xGuides: [...activeSliceConfig.xGuides, nextGuide] });
-    } else {
-      const nextGuide = Math.round(activeSliceConfig.sourceHeight / 2);
-      updateActiveSlice({ yGuides: [...activeSliceConfig.yGuides, nextGuide] });
-    }
-  };
-  const removeGuide = (axis, index) => {
-    if (axis === "x") {
-      updateActiveSlice({ xGuides: activeSliceConfig.xGuides.filter((_, guideIndex) => guideIndex !== index) });
-    } else {
-      updateActiveSlice({ yGuides: activeSliceConfig.yGuides.filter((_, guideIndex) => guideIndex !== index) });
-    }
-  };
-  const updateMode = (axis, index, mode) => {
-    if (axis === "x") {
-      updateActiveSlice({
-        columnModes: activeSliceConfig.columnModes.map((currentMode, modeIndex) => (modeIndex === index ? mode : currentMode)),
-      });
-    } else {
-      updateActiveSlice({
-        rowModes: activeSliceConfig.rowModes.map((currentMode, modeIndex) => (modeIndex === index ? mode : currentMode)),
-      });
-    }
-  };
-  const startPanelDrag = (event) => {
-    if (event.button !== 0) return;
-    if (event.target.closest("button, input, select, textarea")) return;
-
-    event.preventDefault();
-    const startX = event.clientX;
-    const startY = event.clientY;
-    const startPosition = panelPosition;
-
-    const onPointerMove = (moveEvent) => {
-      moveEvent.preventDefault();
-      setPanelPosition(
-        clampPanelPosition({
-          x: startPosition.x + moveEvent.clientX - startX,
-          y: startPosition.y + moveEvent.clientY - startY,
-        }),
-      );
-    };
-    const onPointerUp = () => {
-      document.removeEventListener("pointermove", onPointerMove, true);
-      document.removeEventListener("pointerup", onPointerUp, true);
-      document.documentElement.classList.remove("slice-panel-dragging");
-    };
-
-    document.documentElement.classList.add("slice-panel-dragging");
-    document.addEventListener("pointermove", onPointerMove, true);
-    document.addEventListener("pointerup", onPointerUp, true);
-  };
-
-  const applyConfig = async () => {
-    setMessage("Saving...");
-    try {
-      const response = await fetch("/__slice-dev/apply-config", {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({ config: normalizeSliceConfig(config) }),
-      });
-      const result = await response.json();
-      if (!result.ok) throw new Error(result.error || "Save failed");
-      setMessage("Saved to code.");
-    } catch (error) {
-      setMessage(error.message);
-    }
-  };
-
-  if (hidden) {
-    return (
-      <button
-        className="slice-dev-tab"
-        type="button"
-        onClick={() => {
-          updateConfig({ showGuides: true });
-          setGuidesVisible(true);
-          setHidden(false);
-        }}
-      >
-        Slicer
-      </button>
-    );
-  }
-
-  return (
-    <aside
-      className="slice-dev-panel"
-      style={{ left: `${panelPosition.x}px`, top: `${panelPosition.y}px` }}
-      aria-label="Border slicer tool"
-      data-lenis-prevent
-    >
-      <div className="slice-dev-header" onPointerDown={startPanelDrag}>
-        <strong>Border Slicer</strong>
-        <button type="button" onClick={() => setHidden(true)}>
-          Hide
-        </button>
-      </div>
-      <p className="slice-dev-help">
-        Drag the red guides on the image. Use Left + right or Top + bottom when you want the whole decoration to resize.
-      </p>
-      <BookTextField label="Source" value={normalized.source} onChange={(source) => updateConfig({ source })} />
-      <BookNumberField
-        label="Source W"
-        value={normalized.sourceWidth}
-        min={1}
-        step={1}
-        onChange={(sourceWidth) => updateConfig({ sourceWidth })}
-      />
-      <BookNumberField
-        label="Source H"
-        value={normalized.sourceHeight}
-        min={1}
-        step={1}
-        onChange={(sourceHeight) => updateConfig({ sourceHeight })}
-      />
-      <BookNumberField
-        label="Output width"
-        value={normalized.width}
-        min={1}
-        step={1}
-        onChange={(width) => updateConfig({ width })}
-      />
-      <BookNumberField
-        label="Output height"
-        value={normalized.height}
-        min={1}
-        step={1}
-        onChange={(height) => updateConfig({ height })}
-      />
-      <div className="slice-dev-section">
-        <span>Constraints</span>
-        <div className="slice-dev-row">
-          <label>Horizontal</label>
-          <select
-            value={normalized.horizontalConstraint}
-            onChange={(event) => updateConfig({ horizontalConstraint: event.target.value })}
-          >
-            <option value="left">Left fixed</option>
-            <option value="right">Right fixed</option>
-            <option value="center">Center fixed</option>
-            <option value="stretch">Left + right resize</option>
-          </select>
-        </div>
-        <div className="slice-dev-row">
-          <label>Vertical</label>
-          <select
-            value={normalized.verticalConstraint}
-            onChange={(event) => updateConfig({ verticalConstraint: event.target.value })}
-          >
-            <option value="top">Top fixed</option>
-            <option value="bottom">Bottom fixed</option>
-            <option value="center">Center fixed</option>
-            <option value="stretch">Top + bottom resize</option>
-          </select>
-        </div>
-      </div>
-      <BookNumberField label="Move down" value={normalized.top} step={1} onChange={(top) => updateConfig({ top })} />
-      <BookNumberField label="Move from left" value={normalized.left} step={1} onChange={(left) => updateConfig({ left })} />
-      <BookNumberField label="Move from right" value={normalized.right} step={1} onChange={(right) => updateConfig({ right })} />
-      <BookNumberField label="Move from bottom" value={normalized.bottom} step={1} onChange={(bottom) => updateConfig({ bottom })} />
-      <div className="slice-dev-section">
-        <div className="slice-dev-section-header">
-          <span>Breakpoint guides</span>
-          <button type="button" onClick={addBreakpoint}>
-            Add
-          </button>
-        </div>
-        <div className="slice-dev-row">
-          <label>Edit</label>
-          <select value={editBreakpointId} onChange={(event) => setEditBreakpointId(event.target.value)}>
-            <option value="base">Base / desktop</option>
-            {normalized.breakpoints.map((breakpoint) => (
-              <option key={breakpoint.id} value={breakpoint.id}>
-                {breakpoint.label}
-              </option>
-            ))}
-          </select>
-        </div>
-        {activeBreakpoint ? (
-          <>
-            <BookNumberField
-              label="Max screen"
-              value={activeBreakpoint.maxWidth}
-              min={1}
-              step={1}
-              onChange={(maxWidth) => updateBreakpoint({ maxWidth, label: `<= ${Math.round(maxWidth)}px` })}
-            />
-            <button type="button" onClick={removeActiveBreakpoint}>
-              Delete selected breakpoint
-            </button>
-          </>
-        ) : (
-          <p className="slice-dev-help">Base is used above all breakpoint sizes. Add a breakpoint for phone/tablet guide values.</p>
-        )}
-      </div>
-      <div className="slice-dev-section">
-        <div className="slice-dev-section-header">
-          <span>Vertical guides</span>
-          <button type="button" onClick={() => addGuide("x")}>
-            Add
-          </button>
-        </div>
-        {activeSliceConfig.xGuides.map((guide, index) => (
-          <div className="slice-dev-guide-row" key={`x-${index}`}>
-            <BookNumberField
-              label={`X ${index + 1}`}
-              value={guide}
-              min={1}
-              max={activeSliceConfig.sourceWidth - 1}
-              step={1}
-              onChange={(nextGuide) =>
-                updateActiveSlice({
-                  xGuides: activeSliceConfig.xGuides.map((currentGuide, guideIndex) =>
-                    guideIndex === index ? nextGuide : currentGuide,
-                  ),
-                })
-              }
-            />
-            <button type="button" onClick={() => removeGuide("x", index)}>
-              Delete
-            </button>
-          </div>
-        ))}
-      </div>
-      <div className="slice-dev-section">
-        <div className="slice-dev-section-header">
-          <span>Horizontal guides</span>
-          <button type="button" onClick={() => addGuide("y")}>
-            Add
-          </button>
-        </div>
-        {activeSliceConfig.yGuides.map((guide, index) => (
-          <div className="slice-dev-guide-row" key={`y-${index}`}>
-            <BookNumberField
-              label={`Y ${index + 1}`}
-              value={guide}
-              min={1}
-              max={activeSliceConfig.sourceHeight - 1}
-              step={1}
-              onChange={(nextGuide) =>
-                updateActiveSlice({
-                  yGuides: activeSliceConfig.yGuides.map((currentGuide, guideIndex) =>
-                    guideIndex === index ? nextGuide : currentGuide,
-                  ),
-                })
-              }
-            />
-            <button type="button" onClick={() => removeGuide("y", index)}>
-              Delete
-            </button>
-          </div>
-        ))}
-      </div>
-      <div className="slice-dev-section">
-        <span>Column behavior</span>
-        {activeSliceConfig.columnModes.map((mode, index) => (
-          <SliceModeField
-            key={`column-${index}`}
-            label={`Column ${index + 1}`}
-            value={mode}
-            onChange={(nextMode) => updateMode("x", index, nextMode)}
-          />
-        ))}
-      </div>
-      <div className="slice-dev-section">
-        <span>Row behavior</span>
-        {activeSliceConfig.rowModes.map((mode, index) => (
-          <SliceModeField
-            key={`row-${index}`}
-            label={`Row ${index + 1}`}
-            value={mode}
-            onChange={(nextMode) => updateMode("y", index, nextMode)}
-          />
-        ))}
-      </div>
-      <label className="slice-dev-check">
-        <span>Show guides</span>
-        <input
-          type="checkbox"
-          checked={guidesVisible}
-          onChange={(event) => {
-            setGuidesVisible(event.target.checked);
-            updateConfig({ showGuides: event.target.checked });
-          }}
-        />
-      </label>
-      <div className="slice-dev-actions">
-        <button type="button" onClick={() => setConfig(normalizeSliceConfig(BORDER_SLICE_CONFIG))}>
-          Reset
-        </button>
-        <button type="button" onClick={applyConfig}>
-          Apply to code
-        </button>
-      </div>
-      {message ? <p className="slice-dev-message">{message}</p> : null}
-    </aside>
   );
 }
 
@@ -3954,7 +3492,7 @@ function BookDevPanel({ config, setConfig }) {
       <div className="book-dev-group">
         <span>Book</span>
         <BookNumberField label="Page width" value={normalized.pageWidth} min={140} max={900} onChange={(pageWidth) => updateConfig({ pageWidth })} />
-        <BookNumberField label="Page ratio" value={normalized.pageRatio} min={0.45} max={1.4} step={0.01} onChange={(pageRatio) => updateConfig({ pageRatio })} />
+        <BookNumberField label="Page height" value={normalized.pageHeight} min={100} max={1200} onChange={(pageHeight) => updateConfig({ pageHeight })} />
         <BookNumberField label="Scale" value={normalized.bookScale} min={0.25} max={2.5} step={0.01} onChange={(bookScale) => updateConfig({ bookScale })} />
         <BookNumberField label="Perspective" value={normalized.perspective} min={300} max={4000} step={10} onChange={(perspective) => updateConfig({ perspective })} />
         <BookNumberField label="Tilt" value={normalized.tiltX} min={-30} max={30} onChange={(tiltX) => updateConfig({ tiltX })} />
@@ -3984,21 +3522,42 @@ function BookDevPanel({ config, setConfig }) {
   );
 }
 
+// The hero's vines. Their look and placement are data: one entry per vine in
+// VINE_CONFIGS (src/vine-values.js), plus the two shared colours. To put
+// vines in another section, render another <ProceduralVines> there with its
+// own list of entries (the from/to selectors in each entry say what the vine
+// hangs between).
+const HERO_VINE_CONFIGS = VINE_CONFIGS.map((config) => ({ ...DEFAULT_VINE_CONFIG, ...config }));
+const HERO_VINE_COLORS = VINE_GLOBAL_COLORS;
+
 function App() {
-  const [vineConfigs, setVineConfigs] = useState(() =>
-    (VINE_CONFIGS.length ? VINE_CONFIGS : [DEFAULT_VINE_CONFIG]).map(normalizeVineConfig),
-  );
+  const [heroReady, setHeroReady] = useState(false);
+  // The loader is gone: the hero's intro plays from here (see PageLoader).
+  const [pageReady, setPageReady] = useState(false);
   const [bookConfig, setBookConfig] = useState(() => normalizeBookConfig(BOOK_CONFIG));
-  const [vineColors, setVineColors] = useState(() => normalizeVineColors(VINE_GLOBAL_COLORS));
-  const [sliceConfig, setSliceConfig] = useState(() => normalizeSliceConfig(BORDER_SLICE_CONFIG));
-  const [sliceGuidesVisible, setSliceGuidesVisible] = useState(false);
-  const [sliceEditBreakpointId, setSliceEditBreakpointId] = useState("base");
+  const vinesHidden = useMediaQuery(VINES_HIDDEN_MEDIA);
+  const heroScrollRef = useRef(null);
+  useScrollProgress(heroScrollRef, "--hero-progress", 0, ".section-1, .hero-backdrop-text");
+  // The buttons' colours follow the scroll in 2% steps: every change repaints
+  // the whole hero card, and the steps are too small to see.
+  useScrollProgress(heroScrollRef, "--hero-progress", 0, ".button", 0.02);
+
+  // The book's Rive files are parsed by PageLoader; this warms up the shared
+  // WebGL context once the page sits idle, so scrolling down never stops to
+  // parse or compile anything.
+  useEffect(() => {
+    if (pageReady) preloadRiveFiles([`${import.meta.env.BASE_URL}rock-metafy.riv`, CHAPTER_EYES_SRC]);
+  }, [pageReady]);
 
   return (
     <main className="page">
+      <PageLoader heroReady={heroReady} onReady={setPageReady} />
       <LenisSmoothScroll />
-      <section className="section-1" aria-label="Portfolio hero">
-        <ProceduralVines configs={vineConfigs} colors={vineColors} />
+      <div className="section-1-scroll" ref={heroScrollRef}>
+      <section className={pageReady ? "section-1 is-hero-ready" : "section-1"} aria-label="Portfolio hero">
+        <div className="section-1-clip">
+        <HeroBackdropText />
+        {vinesHidden ? null : <ProceduralVines configs={HERO_VINE_CONFIGS} colors={HERO_VINE_COLORS} ready={pageReady} />}
         <LogoTicker />
         <img
           className="corner-illustration corner-illustration-left"
@@ -4030,94 +3589,52 @@ function App() {
           alt=""
           aria-hidden="true"
         />
+        </div>
         <div className="center-content">
           <div className="copy-card">
             <div className="rive-layer" aria-hidden="true">
-              <RiveCanvas />
+              <RiveCanvas onReady={setHeroReady} />
             </div>
 
             <div className="copy-outline">
               <div className="copy-stack">
-                <h1>Creating vector animations for your websites</h1>
-                <p>
-                  Hi it’s Dani, I am the best interactive designer/animator,
-                  graphic/motion designer, UX/UI designer, creating stunning
-                  interactions for your Web-sites and apps.{" "}
-                </p>
+                <RevealTitle text="Creating vector animations for your websites" />
+                <RevealSubtitle text="Hi, it’s Dani. I’ll help you bring your product to another level with interactive motion design for your Mascots, AI bot, UI interactions, and more." />
               </div>
             </div>
 
             <nav className="actions" aria-label="Social links">
               <a className="button contact" href="mailto:hello@example.com">
-                Contact me
-              </a>
-              <a className="button square" href="#" aria-label="Instagram">
-                <InstagramIcon />
+                <span className="button-face">Contact me</span>
               </a>
               <a className="button square" href="#" aria-label="X">
-                <XIcon />
+                <span className="button-face">
+                  <XIcon />
+                </span>
               </a>
               <a className="button square" href="#" aria-label="LinkedIn">
-                <LinkedinIcon />
+                <span className="button-face">
+                  <LinkedinIcon />
+                </span>
               </a>
             </nav>
           </div>
         </div>
       </section>
-      <section className="section-2" aria-label="Portfolio section two">
-        <img
-          className="section-2-decoration section-2-rooftop"
-          src="/chinese-rooftop.svg"
-          alt=""
-          aria-hidden="true"
-        />
-        <div className="section-2-border-layer" aria-hidden={sliceGuidesVisible ? "false" : "true"}>
-          <div className="section-2-border-slot section-2-border-slot-left">
-            <SlicedBorderDecoration
-              config={sliceConfig}
-              setConfig={setSliceConfig}
-              guidesVisible={false}
-              editBreakpointId={sliceEditBreakpointId}
-            />
+      </div>
+      <div className="section-2-scroll">
+        <section className="scroll-section section-interlude" aria-label="Portfolio interlude section">
+          <IdleButterflies />
+          <div className="section-2-content">
+            <FlipBook config={bookConfig} />
           </div>
-          <div
-            className={`section-2-border-wrap section-2-border-slot section-2-border-slot-right${
-              sliceGuidesVisible ? " is-editing" : ""
-            }`}
-          >
-            <SlicedBorderDecoration
-              config={sliceConfig}
-              setConfig={setSliceConfig}
-              guidesVisible={sliceGuidesVisible}
-              editBreakpointId={sliceEditBreakpointId}
-            />
-          </div>
-        </div>
-        <img
-          className="section-coral-illustration section-coral-illustration-top-right"
-          src="/stone-crystal-left.svg"
-          alt=""
-          aria-hidden="true"
-        />
-        <FlipBook config={bookConfig} />
-      </section>
+        </section>
+      </div>
       <section className="scroll-section scroll-section-mint" aria-label="Portfolio section three" />
-      <RiveDevPanel />
-      <VineDevPanel
-        configs={vineConfigs}
-        setConfigs={setVineConfigs}
-        colors={vineColors}
-        setColors={setVineColors}
-      />
-      <BookDevPanel config={bookConfig} setConfig={setBookConfig} />
-      <SliceDevPanel
-        config={sliceConfig}
-        setConfig={setSliceConfig}
-        guidesVisible={sliceGuidesVisible}
-        setGuidesVisible={setSliceGuidesVisible}
-        editBreakpointId={sliceEditBreakpointId}
-        setEditBreakpointId={setSliceEditBreakpointId}
-      />
+      {/* Dev panels: only in `npm run dev`, never in the built site. */}
+      {import.meta.env.DEV ? (
+        <BookDevPanel config={bookConfig} setConfig={setBookConfig} />
+      ) : null}
     </main>
   );
 }

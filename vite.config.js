@@ -3,292 +3,9 @@ import path from "node:path";
 import { defineConfig } from "vite";
 import react from "@vitejs/plugin-react";
 
-const valuesPath = path.resolve("src/rive-values.js");
-const vineValuesPath = path.resolve("src/vine-values.js");
 const bookValuesPath = path.resolve("src/book-values.js");
-const sliceValuesPath = path.resolve("src/slice-values.js");
 const bookRiveUploadDir = path.resolve("public/book-rive-uploads");
 const publicPath = path.resolve("public");
-
-function normalizeValue(property) {
-  if (property.type === "color") {
-    return {
-      name: property.name,
-      type: "color",
-      value: {
-        hex: property.hex,
-        alpha: property.alpha,
-      },
-    };
-  }
-
-  return {
-    name: property.name,
-    type: property.type,
-    value: property.value,
-  };
-}
-
-function normalizeSliceConfig(config = {}) {
-  const sourceWidth = Math.max(1, readNumber(config.sourceWidth, 470));
-  const sourceHeight = Math.max(1, readNumber(config.sourceHeight, 812));
-  const width = Math.max(1, readNumber(config.width, sourceWidth));
-  const height = Math.max(1, readNumber(config.height, sourceHeight));
-  const xGuides = normalizeSliceGuides(
-    config.xGuides || [readNumber(config.sliceLeft, 145), sourceWidth - readNumber(config.sliceRight, 58)],
-    sourceWidth,
-  );
-  const yGuides = normalizeSliceGuides(
-    config.yGuides || [readNumber(config.sliceTop, 67), sourceHeight - readNumber(config.sliceBottom, 82)],
-    sourceHeight,
-  );
-
-  return {
-    source: config.source || "/borders-top-right.svg",
-    sourceWidth,
-    sourceHeight,
-    width,
-    height,
-    top: readNumber(config.top, 0),
-    left: readNumber(config.left, 0),
-    right: readNumber(config.right, 0),
-    bottom: readNumber(config.bottom, 0),
-    horizontalConstraint: ["left", "right", "center", "stretch"].includes(config.horizontalConstraint)
-      ? config.horizontalConstraint
-      : "right",
-    verticalConstraint: ["top", "bottom", "center", "stretch"].includes(config.verticalConstraint)
-      ? config.verticalConstraint
-      : "top",
-    xGuides,
-    yGuides,
-    columnModes: normalizeSliceModes(config.columnModes, xGuides.length + 1),
-    rowModes: normalizeSliceModes(config.rowModes, yGuides.length + 1),
-    breakpoints: normalizeSliceBreakpoints(config.breakpoints, sourceWidth, sourceHeight, xGuides, yGuides, config.columnModes, config.rowModes),
-    showGuides: Boolean(config.showGuides),
-  };
-}
-
-function normalizeSliceBreakpoint(
-  breakpoint,
-  index,
-  sourceWidth,
-  sourceHeight,
-  fallbackXGuides,
-  fallbackYGuides,
-  fallbackColumnModes,
-  fallbackRowModes,
-) {
-  const maxWidth = Math.round(clampValue(readNumber(breakpoint?.maxWidth, index === 0 ? 700 : 360), 1, 10000));
-  const xGuides = normalizeSliceGuides(breakpoint?.xGuides || fallbackXGuides, sourceWidth);
-  const yGuides = normalizeSliceGuides(breakpoint?.yGuides || fallbackYGuides, sourceHeight);
-
-  return {
-    id: breakpoint?.id || `slice-bp-${maxWidth}-${index + 1}`,
-    label: breakpoint?.label || `<= ${maxWidth}px`,
-    maxWidth,
-    xGuides,
-    yGuides,
-    columnModes: normalizeSliceModes(breakpoint?.columnModes || fallbackColumnModes, xGuides.length + 1),
-    rowModes: normalizeSliceModes(breakpoint?.rowModes || fallbackRowModes, yGuides.length + 1),
-  };
-}
-
-function normalizeSliceBreakpoints(
-  breakpoints,
-  sourceWidth,
-  sourceHeight,
-  fallbackXGuides,
-  fallbackYGuides,
-  fallbackColumnModes,
-  fallbackRowModes,
-) {
-  return (Array.isArray(breakpoints) ? breakpoints : [])
-    .map((breakpoint, index) =>
-      normalizeSliceBreakpoint(
-        breakpoint,
-        index,
-        sourceWidth,
-        sourceHeight,
-        fallbackXGuides,
-        fallbackYGuides,
-        fallbackColumnModes,
-        fallbackRowModes,
-      ),
-    )
-    .sort((a, b) => b.maxWidth - a.maxWidth);
-}
-
-function normalizeSliceGuides(guides, size) {
-  return [...new Set((Array.isArray(guides) ? guides : [])
-    .map((guide) => Math.round(clampValue(readNumber(guide, 0), 1, size - 1)))
-    .filter((guide) => guide > 0 && guide < size))]
-    .sort((a, b) => a - b);
-}
-
-function normalizeSliceModes(modes, count) {
-  const allowedModes = new Set(["fixed", "stretch", "repeat"]);
-  return Array.from({ length: count }, (_, index) => {
-    const mode = Array.isArray(modes) ? modes[index] : undefined;
-    return allowedModes.has(mode) ? mode : index === 0 || index === count - 1 ? "fixed" : "stretch";
-  });
-}
-
-function readNumber(value, fallback) {
-  const nextValue = Number.parseFloat(value);
-  return Number.isNaN(nextValue) ? fallback : nextValue;
-}
-
-function clampValue(value, min, max) {
-  return Math.min(max, Math.max(min, value));
-}
-
-function riveValueWriter() {
-  return {
-    name: "rive-value-writer",
-    configureServer(server) {
-      server.middlewares.use("/__rive-dev/apply-values", (request, response) => {
-        if (request.method !== "POST") {
-          response.statusCode = 405;
-          response.end("Method not allowed");
-          return;
-        }
-
-        let body = "";
-        request.on("data", (chunk) => {
-          body += chunk;
-        });
-        request.on("end", async () => {
-          try {
-            const payload = JSON.parse(body || "{}");
-            const values = Array.isArray(payload.properties)
-              ? payload.properties
-                  .filter((property) => property?.name && property.type !== "trigger" && property.type !== "list")
-                  .map(normalizeValue)
-              : [];
-            const source = `export const RIVE_VIEW_MODEL_VALUES = ${JSON.stringify(values, null, 2)};\n`;
-
-            await fs.writeFile(valuesPath, source, "utf8");
-
-            response.setHeader("content-type", "application/json");
-            response.end(JSON.stringify({ ok: true, count: values.length }));
-          } catch (error) {
-            response.statusCode = 500;
-            response.setHeader("content-type", "application/json");
-            response.end(JSON.stringify({ ok: false, error: error.message }));
-          }
-        });
-      });
-    },
-  };
-}
-
-const vineKeys = [
-  "id",
-  "label",
-  "fromMode",
-  "fromSelector",
-  "fromX",
-  "fromY",
-  "fromAttach",
-  "toMode",
-  "toSelector",
-  "toX",
-  "toY",
-  "toAttach",
-  "points",
-  "iterations",
-  "stiffness",
-  "sag",
-  "gravity",
-  "wind",
-  "pointerStrength",
-  "thickness",
-  "leaves",
-  "leafSize",
-  "leafStart",
-  "leafEnd",
-  "leafJitter",
-  "leafOffset",
-  "leafAngle",
-  "leafAttach",
-  "flowers",
-  "flowerSize",
-  "flowerStart",
-  "flowerEnd",
-  "flowerJitter",
-  "flowerOffset",
-  "flowerAngle",
-  "triggerSelector",
-  "triggerThreshold",
-  "seed",
-  "color",
-];
-
-function normalizeVineConfig(config, index) {
-  const normalized = {};
-  vineKeys.forEach((key) => {
-    if (config?.[key] !== undefined) normalized[key] = config[key];
-  });
-
-  normalized.id = String(normalized.id || `vine-${index + 1}`);
-  normalized.label = String(normalized.label || `Vine ${index + 1}`);
-  return normalized;
-}
-
-const defaultVineGlobalColors = {
-  vineColor: "#496E2F",
-  leafStrokeColor: "#496E2F",
-};
-
-function normalizeHexColor(value, fallback) {
-  return /^#[0-9a-f]{6}$/i.test(value || "") ? value : fallback;
-}
-
-function normalizeVineGlobalColors(colors = {}) {
-  return {
-    vineColor: normalizeHexColor(colors.vineColor, defaultVineGlobalColors.vineColor),
-    leafStrokeColor: normalizeHexColor(colors.leafStrokeColor, defaultVineGlobalColors.leafStrokeColor),
-  };
-}
-
-function vineConfigWriter() {
-  return {
-    name: "vine-config-writer",
-    configureServer(server) {
-      server.middlewares.use("/__vine-dev/apply-configs", (request, response) => {
-        if (request.method !== "POST") {
-          response.statusCode = 405;
-          response.end("Method not allowed");
-          return;
-        }
-
-        let body = "";
-        request.on("data", (chunk) => {
-          body += chunk;
-        });
-        request.on("end", async () => {
-          try {
-            const payload = JSON.parse(body || "{}");
-            const colors = normalizeVineGlobalColors(payload.colors);
-            const configs = Array.isArray(payload.configs)
-              ? payload.configs.map(normalizeVineConfig)
-              : [];
-            const source = `export const VINE_GLOBAL_COLORS = ${JSON.stringify(colors, null, 2)};\n\nexport const VINE_CONFIGS = ${JSON.stringify(configs, null, 2)};\n`;
-
-            await fs.writeFile(vineValuesPath, source, "utf8");
-
-            response.setHeader("content-type", "application/json");
-            response.end(JSON.stringify({ ok: true, count: configs.length }));
-          } catch (error) {
-            response.statusCode = 500;
-            response.setHeader("content-type", "application/json");
-            response.end(JSON.stringify({ ok: false, error: error.message }));
-          }
-        });
-      });
-    },
-  };
-}
 
 const bookKeys = [
   "pages",
@@ -523,42 +240,28 @@ function bookConfigWriter() {
   };
 }
 
-function sliceConfigWriter() {
+// Preload the Rive engine (hashed by Vite) from index.html so the ~800 KB wasm
+// downloads alongside the JS bundle instead of after it has run.
+function preloadRiveWasm() {
   return {
-    name: "slice-config-writer",
-    configureServer(server) {
-      server.middlewares.use("/__slice-dev/apply-config", (request, response) => {
-        if (request.method !== "POST") {
-          response.statusCode = 405;
-          response.end("Method not allowed");
-          return;
-        }
-
-        let body = "";
-        request.on("data", (chunk) => {
-          body += chunk;
-        });
-        request.on("end", async () => {
-          try {
-            const payload = JSON.parse(body || "{}");
-            const config = normalizeSliceConfig(payload.config);
-            const source = `export const BORDER_SLICE_CONFIG = ${JSON.stringify(config, null, 2)};\n`;
-
-            await fs.writeFile(sliceValuesPath, source, "utf8");
-
-            response.setHeader("content-type", "application/json");
-            response.end(JSON.stringify({ ok: true }));
-          } catch (error) {
-            response.statusCode = 500;
-            response.setHeader("content-type", "application/json");
-            response.end(JSON.stringify({ ok: false, error: error.message }));
-          }
-        });
-      });
+    name: "preload-rive-wasm",
+    apply: "build",
+    transformIndexHtml(html, context) {
+      const wasm = Object.values(context.bundle || {}).find(
+        (asset) => asset.type === "asset" && asset.fileName.endsWith(".wasm"),
+      );
+      if (!wasm) return html;
+      return [
+        {
+          tag: "link",
+          attrs: { rel: "preload", href: `/${wasm.fileName}`, as: "fetch", type: "application/wasm", crossorigin: "" },
+          injectTo: "head",
+        },
+      ];
     },
   };
 }
 
 export default defineConfig({
-  plugins: [react(), riveValueWriter(), vineConfigWriter(), bookConfigWriter(), sliceConfigWriter()],
+  plugins: [react(), bookConfigWriter(), preloadRiveWasm()],
 });

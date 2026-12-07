@@ -1,9 +1,16 @@
-@import url("https://fonts.googleapis.com/css2?family=Fira+Code:wght@400&display=swap");
 
 @font-face {
   font-family: "Geist";
-  src: url("https://fonts.gstatic.com/s/geist/v5/gyByhwUxId8gMEwcGFU.woff2") format("woff2");
+  src: url("/fonts/geist-latin.woff2") format("woff2");
   font-weight: 400 900;
+  font-style: normal;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: "Fira Code";
+  src: url("/fonts/fira-code-latin-400.woff2") format("woff2");
+  font-weight: 400;
   font-style: normal;
   font-display: swap;
 }
@@ -29,6 +36,7 @@ body::-webkit-scrollbar {
   display: none;
 }
 
+/* Lenis (LenisSmoothScroll in main.jsx) */
 html.lenis,
 html.lenis body {
   height: auto;
@@ -66,18 +74,224 @@ a {
 .page {
   width: 100%;
   min-height: 100vh;
-  background: #ffffff;
+  background: #f1f1f1;
+}
+
+/* Scroll track for the section-1 "closing" animation: section-1 stays sticky
+   while the extra height scrolls by, animating from the start values (top of
+   the scroll) to the end values (bottom).
+   *-scale: how big the artwork is (uniform, so it never stretches).
+   *-width / *-height: the card's box as a share of the screen, made up by
+   widening or heightening the layout box before it is scaled.
+   *-radius: corner rounding. Start defaults (1 / 1 / 1 / 0) = full screen. */
+/* The hero's scroll progress and the values derived from it change on every
+   scroll frame. Registered as non-inherited, they only restyle the elements
+   that read them (script writes --hero-progress onto each: the hero box, the
+   backdrop text and the buttons) instead of every element inside the hero. */
+@property --hero-progress {
+  syntax: "<number>";
+  inherits: false;
+  initial-value: 0;
+}
+
+@property --hero-scale {
+  syntax: "*";
+  inherits: false;
+}
+
+@property --hero-visible-width {
+  syntax: "*";
+  inherits: false;
+}
+
+@property --hero-visible-height {
+  syntax: "*";
+  inherits: false;
+}
+
+@property --hero-layout-width {
+  syntax: "*";
+  inherits: false;
+}
+
+@property --hero-layout-height {
+  syntax: "*";
+  inherits: false;
+}
+
+@property --button-mix {
+  syntax: "*";
+  inherits: false;
+}
+
+.section-1-scroll {
+  --hero-start-scale: 0.9;
+  --hero-start-width: 1;
+  --hero-start-height: 1;
+  --hero-start-radius: 0px;
+  --hero-end-scale: 0.8;
+  --hero-end-width: 0.95;
+  --hero-end-height: 0.9;
+  --hero-end-radius: 26px;
+  /* The gap around the hero once it shrinks. */
+  --hero-gap-bg: #f1f1f1;
+  position: relative;
+  height: 250vh;
+  overflow-x: clip;
+  background: var(--hero-gap-bg);
+}
+
+.section-1,
+.hero-backdrop-text {
+  --hero-scale: calc(
+    var(--hero-start-scale) +
+      (var(--hero-end-scale) - var(--hero-start-scale)) * var(--hero-progress)
+  );
+  --hero-visible-width: calc(
+    var(--hero-start-width) +
+      (var(--hero-end-width) - var(--hero-start-width)) * var(--hero-progress)
+  );
+  --hero-visible-height: calc(
+    var(--hero-start-height) +
+      (var(--hero-end-height) - var(--hero-start-height)) * var(--hero-progress)
+  );
 }
 
 .section-1 {
-  position: relative;
+  --hero-layout-width: calc(100% * var(--hero-visible-width) / var(--hero-scale));
+  --hero-layout-height: calc(100vh * var(--hero-visible-height) / var(--hero-scale));
+  position: sticky;
+  top: 0;
   display: flex;
-  width: 100%;
-  min-height: 100vh;
+  width: var(--hero-layout-width);
+  margin-left: calc((100% - var(--hero-layout-width)) / 2);
+  height: var(--hero-layout-height);
+  /* Keep the flow/sticky footprint at one screen whatever the layout height;
+     the translate below re-centres the box on screen. */
+  margin-bottom: calc(100vh - var(--hero-layout-height));
+  border-radius: calc(
+    (
+        var(--hero-start-radius) +
+          (var(--hero-end-radius) - var(--hero-start-radius)) * var(--hero-progress)
+      ) / var(--hero-scale)
+  );
+  transform: translateY(calc((100vh - var(--hero-layout-height)) / 2))
+    scale(var(--hero-scale));
+  transform-origin: 50% 50%;
+  will-change: transform;
   align-items: center;
   justify-content: center;
+  background-color: #ffffff;
+  /* 1px outer outline. A box-shadow ring (unlike outline/border widths, which
+     snap to whole pixels) can be divided by the scale to stay a true 1px. */
+  box-shadow: 0 0 0 calc(1px / var(--hero-scale)) #dfe4e2;
+}
+
+/* Clips the vines, ticker and ground art to the rounded hero shape. The
+   center Rive card sits outside it so the tree can overflow the edges. */
+.section-1-clip {
+  position: absolute;
+  inset: 0;
   overflow: clip;
-  background-color: #fffffb;
+  border-radius: inherit;
+}
+
+/* Experiment: giant "我希望" behind everything in the hero, sitting on the
+   bottom edge and spanning the full width. It is an image
+   (public/hero-backdrop.webp, 2304x800): the three glyphs in #f6f6f6 with a
+   progressive blur baked in - heavy at the top, sharp from the middle down.
+   Its transparency is stored in 32 steps instead of 256 to keep the file
+   small; on a colour this close to white the steps cannot be seen.
+   Drawing that as live blurred text made the whole hero slow.
+   --hero-backdrop-size: glyph size as a % of the hero width (3 glyphs with
+   -4% letter spacing = 2.88em wide, so 34.5 just fills the width).
+   The box is sized from the hero's width at the top of the scroll and then
+   stretched with `scale` to follow the hero as it closes, so nothing is
+   re-laid-out while scrolling. */
+.hero-backdrop-text {
+  --hero-backdrop-size: 34.5;
+  position: absolute;
+  bottom: -50px;
+  left: 50%;
+  z-index: 0;
+  width: 2.88em;
+  height: 1em;
+  font-size: calc(var(--hero-backdrop-size) * 1vw * var(--hero-start-width) / var(--hero-start-scale));
+  pointer-events: none;
+  user-select: none;
+  translate: -50% 0;
+  scale: calc(
+    (var(--hero-visible-width) / var(--hero-scale)) / (var(--hero-start-width) / var(--hero-start-scale))
+  );
+  transform-origin: 50% 100%;
+  will-change: transform;
+}
+
+.hero-backdrop-text img {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+
+/* Reveal, from the bottom up: a tall gradient - text colour, a glowing band,
+   then transparent - cut to the shape of the glyphs by using the image as a
+   mask, and slid upwards so the text appears from the bottom behind the
+   glow. The plain image stays hidden until this has played, then replaces it
+   (see HeroBackdropText in main.jsx).
+   --hero-backdrop-color: must match the colour baked into the image. */
+.hero-backdrop-text {
+  --hero-backdrop-color: #f6f6f6;
+  --hero-backdrop-glow: #ffc48f;
+  --hero-backdrop-reveal-duration: 1600ms;
+  --hero-backdrop-reveal-delay: 1300ms;
+}
+
+.hero-backdrop-text.is-revealing img {
+  visibility: hidden;
+}
+
+.hero-backdrop-reveal {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  -webkit-mask: url("/hero-backdrop.webp") center / 100% 100% no-repeat;
+  mask: url("/hero-backdrop.webp") center / 100% 100% no-repeat;
+}
+
+/* Keep the glyph mask fixed and move a prepainted gradient underneath it.
+   This covers the same 230% travel as the old background-position animation,
+   without repainting a hero-sized gradient on every intro frame. */
+.hero-backdrop-reveal::before {
+  content: "";
+  position: absolute;
+  inset: 0 0 auto;
+  height: 330%;
+  background-image: linear-gradient(
+    to top,
+    var(--hero-backdrop-color) 0%,
+    var(--hero-backdrop-color) 33%,
+    var(--hero-backdrop-glow) 50%,
+    transparent 67%,
+    transparent 100%
+  );
+  transform: translateY(-69.69697%);
+  will-change: transform;
+  animation: hero-backdrop-reveal var(--hero-backdrop-reveal-duration) cubic-bezier(0.65, 0, 0.35, 1)
+    var(--hero-backdrop-reveal-delay) backwards;
+}
+
+@keyframes hero-backdrop-reveal {
+  from {
+    transform: translateY(0);
+  }
+}
+
+/* Phones: bigger. It no longer fits the width, so the outer glyphs run off
+   both sides. */
+@media (max-width: 600px) {
+  .hero-backdrop-text {
+    --hero-backdrop-size: 60;
+  }
 }
 
 .center-content {
@@ -144,6 +358,24 @@ a {
   width: 110px;
 }
 
+/* The hero box changes size on every scroll frame as it closes (.section-1),
+   and anything painted into its layer is re-drawn from scratch each time.
+   These detailed SVG illustrations and the copy card get layers of their own,
+   so they are drawn once and then only moved and scaled. */
+.corner-illustration,
+.ground-illustration,
+.copy-card {
+  will-change: transform;
+}
+
+/* Phones: the small rocks sitting on the logo ticker are hidden; only the two
+   corner illustrations stay. */
+@media (max-width: 600px) {
+  .ground-illustration {
+    display: none;
+  }
+}
+
 .logo-ticker {
   --ticker-group-width: 600px;
   --ticker-logo-black-height: 14px;
@@ -158,7 +390,7 @@ a {
   height: 50px;
   overflow: hidden;
   border-top: 1px solid rgba(197, 205, 207, 0.45);
-  background: #f7f7f1;
+  background: #fefeff;
   pointer-events: none;
 }
 
@@ -169,6 +401,19 @@ a {
   align-items: center;
   animation: logo-ticker-scroll 24s linear infinite;
   will-change: transform;
+}
+
+/* One group's width: the track is exactly 6 equal groups (LogoTicker). */
+@keyframes logo-ticker-scroll {
+  to {
+    transform: translateX(calc(-100% / 6));
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .logo-ticker-track {
+    animation-play-state: paused;
+  }
 }
 
 .logo-ticker-group {
@@ -210,16 +455,6 @@ a {
   height: var(--ticker-logo-metafy-height);
 }
 
-@keyframes logo-ticker-scroll {
-  from {
-    transform: translateX(0);
-  }
-
-  to {
-    transform: translateX(calc(-1 * var(--ticker-group-width)));
-  }
-}
-
 .vine-layer {
   position: absolute;
   inset: 0;
@@ -230,8 +465,126 @@ a {
   pointer-events: none;
 }
 
-.vine-layer-webgl {
-  display: block;
+/* One drawing layer per side of the card (left vines, right vines). Each is
+   its own compositor layer so it can be slid along with the card while the
+   page scrolls without being repainted (see ProceduralVines in main.jsx). */
+.vine-side {
+  position: absolute;
+  inset: 0;
+  transform-origin: 0 0;
+  will-change: transform;
+}
+
+/* A fixed size, not the hero's: the hero resizes on every scroll frame and
+   a resized <svg> lays out every vine again. With no viewBox and overflow
+   visible, its size doesn't change what's drawn. */
+.vine-side-svg {
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 1px;
+  height: 1px;
+  overflow: visible;
+}
+
+/* Vine intro: the vines grow outwards from the card, to the left and to the
+   right at the same time. The mask is a band centred on the hero - solid in
+   the middle with a feathered edge on each side - that starts hidden behind
+   the card and widens until it covers the whole layer. The class is removed
+   when it ends.
+   --vine-reveal-duration / --vine-reveal-delay: timing.
+   --vine-reveal-start: half-width of the band at the start (kept behind the
+   card). --vine-reveal-feather: softness of the growing edge. */
+@property --vine-reveal {
+  syntax: "<number>";
+  inherits: false;
+  initial-value: 1;
+}
+
+.vine-layer-reveal {
+  --vine-reveal-duration: 1900ms;
+  --vine-reveal-delay: 600ms;
+  --vine-reveal-start: 40px;
+  --vine-reveal-feather: 120px;
+  --vine-reveal-radius: calc(
+    var(--vine-reveal-start) + (50% + var(--vine-reveal-feather)) * var(--vine-reveal)
+  );
+  -webkit-mask-image: linear-gradient(
+    to right,
+    transparent calc(50% - var(--vine-reveal-radius) - var(--vine-reveal-feather)),
+    #000 calc(50% - var(--vine-reveal-radius)),
+    #000 calc(50% + var(--vine-reveal-radius)),
+    transparent calc(50% + var(--vine-reveal-radius) + var(--vine-reveal-feather))
+  );
+  mask-image: linear-gradient(
+    to right,
+    transparent calc(50% - var(--vine-reveal-radius) - var(--vine-reveal-feather)),
+    #000 calc(50% - var(--vine-reveal-radius)),
+    #000 calc(50% + var(--vine-reveal-radius)),
+    transparent calc(50% + var(--vine-reveal-radius) + var(--vine-reveal-feather))
+  );
+  animation: vine-reveal var(--vine-reveal-duration) cubic-bezier(0.65, 0, 0.35, 1) var(--vine-reveal-delay) backwards;
+}
+
+@keyframes vine-reveal {
+  from {
+    --vine-reveal: 0;
+  }
+
+  to {
+    --vine-reveal: 1;
+  }
+}
+
+/* Orange glow on the leading edges of the vine reveal: two soft bands that
+   travel outwards in step with the mask. "lighten" blending leaves the white
+   background untouched and only tints what is darker - the vines and leaves.
+   --vine-glow-color / --vine-glow-width: colour and width of each band. */
+.vine-reveal-glow {
+  --vine-reveal-duration: 1900ms;
+  --vine-reveal-delay: 600ms;
+  --vine-reveal-start: 40px;
+  --vine-reveal-feather: 120px;
+  --vine-glow-color: #ff9a3d;
+  --vine-glow-width: 150px;
+  --vine-reveal-radius: calc(
+    var(--vine-reveal-start) + (50% + var(--vine-reveal-feather)) * var(--vine-reveal)
+  );
+  /* Centre of each band: the middle of the mask's feathered edge. */
+  --vine-glow-offset: calc(var(--vine-reveal-radius) + var(--vine-reveal-feather) / 2);
+  position: absolute;
+  inset: 0;
+  z-index: 2;
+  pointer-events: none;
+  mix-blend-mode: overlay;
+  background:
+    linear-gradient(
+      to right,
+      transparent calc(50% - var(--vine-glow-offset) - var(--vine-glow-width) / 2),
+      var(--vine-glow-color) calc(50% - var(--vine-glow-offset)),
+      transparent calc(50% - var(--vine-glow-offset) + var(--vine-glow-width) / 2)
+    ),
+    linear-gradient(
+      to right,
+      transparent calc(50% + var(--vine-glow-offset) - var(--vine-glow-width) / 2),
+      var(--vine-glow-color) calc(50% + var(--vine-glow-offset)),
+      transparent calc(50% + var(--vine-glow-offset) + var(--vine-glow-width) / 2)
+    );
+  animation: vine-reveal var(--vine-reveal-duration) cubic-bezier(0.65, 0, 0.35, 1) var(--vine-reveal-delay) backwards;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .vine-layer-reveal {
+    -webkit-mask-image: none;
+    mask-image: none;
+    animation: none;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .vine-reveal-glow {
+    display: none;
+  }
 }
 
 .vine-stem {
@@ -243,14 +596,49 @@ a {
 .vine-leaf {
   z-index: -1;
   fill: #8BAF58;
-  transform-box: fill-box;
-  transform-origin: 0px 0px;
 }
 
-@media (prefers-reduced-motion: reduce) {
-  .logo-ticker-track {
-    animation-play-state: paused;
-  }
+/* Vine colours follow the section-1 scroll, like the tree's tree-color: the
+   --vine-cold-* colours at the top of the scroll (matching the blue tree)
+   blend into the warm colours (set by ProceduralVines from the Vines panel)
+   at the end. --vine-color-mix is the share of cold colour (100% - 0%). */
+.vine-layer {
+  --vine-cold-stem: #5aae8d;
+  --vine-cold-leaf-fill: #5aae8d;
+  --vine-cold-leaf-stroke: #5aae8d;
+  --vine-cold-flower-base: #5aae8d;
+  --vine-cold-flower-petal: #ec62f8;
+  --vine-cold-flower-petal-light: #f099f9;
+  --vine-warm-flower-base: rgb(100, 150, 65);
+  --vine-warm-flower-petal: rgb(255, 100, 255);
+  --vine-warm-flower-petal-light: rgb(249, 153, 255);
+  /* Set (in steps) by the vine script from the hero scroll; 100% = top. */
+  --vine-color-mix: 100%;
+}
+
+.vine-layer .vine-stem {
+  stroke: color-mix(in srgb, var(--vine-cold-stem) var(--vine-color-mix), var(--vine-warm-stem));
+}
+
+.vine-layer .vine-leaf {
+  fill: color-mix(in srgb, var(--vine-cold-leaf-fill) var(--vine-color-mix), var(--vine-warm-leaf-fill));
+  stroke: color-mix(in srgb, var(--vine-cold-leaf-stroke) var(--vine-color-mix), var(--vine-warm-leaf-stroke));
+}
+
+.vine-flower-base {
+  fill: color-mix(in srgb, var(--vine-cold-flower-base) var(--vine-color-mix), var(--vine-warm-flower-base));
+}
+
+.vine-flower-petal {
+  fill: color-mix(in srgb, var(--vine-cold-flower-petal) var(--vine-color-mix), var(--vine-warm-flower-petal));
+}
+
+.vine-flower-petal-light {
+  fill: color-mix(
+    in srgb,
+    var(--vine-cold-flower-petal-light) var(--vine-color-mix),
+    var(--vine-warm-flower-petal-light)
+  );
 }
 
 .scroll-section {
@@ -258,145 +646,101 @@ a {
   min-height: 100vh;
 }
 
-.section-2 {
-  --section-coral-illustration-width: 370px;
+/* Scroll track for section-2: the section stays sticky (pinned) while the
+   extra height scrolls by. No animation yet. */
+/* One screen for the pinned section, plus a stretch of scrolling for each
+   page turn after the chapter spread (--book-scroll-steps is set by FlipBook
+   from the number of pages; --book-scroll-step is how much scrolling one
+   turn takes). */
+.section-2-scroll {
+  --book-scroll-step: 70vh;
   position: relative;
+  height: calc(100vh + var(--book-scroll-steps, 1) * var(--book-scroll-step));
+}
+
+.section-interlude {
+  position: sticky;
+  top: 0;
   display: flex;
-  flex-direction: column;
-  width: 100%;
-  min-height: 100vh;
-  align-items: center;
-  justify-content: flex-start;
-  overflow: hidden;
+  height: 100vh;
+  justify-content: center;
+  overflow: clip;
   background: #ffffff;
 }
 
-.section-coral-illustration {
-  display: none;
+/* Three decorative vertical guide lines behind the book, at 25/50/75% of the
+   width, fading out at the top and bottom. */
+.section-interlude::before {
+  --section-guide-color: #dfe4e2;
+  --section-guide-width: 1px;
+  content: "";
   position: absolute;
-  top: 0;
-  right: 0;
-  z-index: 1;
-  width: var(--section-coral-illustration-width);
+  inset: 0;
+  z-index: 0;
   pointer-events: none;
-  user-select: none;
+  background:
+    linear-gradient(var(--section-guide-color), var(--section-guide-color)) 25% 0 /
+      var(--section-guide-width) 100% no-repeat,
+    linear-gradient(var(--section-guide-color), var(--section-guide-color)) 50% 0 /
+      var(--section-guide-width) 100% no-repeat,
+    linear-gradient(var(--section-guide-color), var(--section-guide-color)) 75% 0 /
+      var(--section-guide-width) 100% no-repeat;
+  -webkit-mask-image: linear-gradient(transparent, #000 12%, #000 88%, transparent);
+  mask-image: linear-gradient(transparent, #000 12%, #000 88%, transparent);
 }
 
-.section-2-decoration {
-  position: absolute;
-  top: 0;
-  z-index: 1;
-  width: auto;
-  height: auto;
-  max-width: none;
-  pointer-events: none;
-  user-select: none;
-}
-
-.section-2-rooftop {
-  left: 50%;
-  z-index: 2;
-  transform: translateX(-50%);
-}
-
-.section-2-border-layer {
-  position: absolute;
-  top: 0;
-  right: 0;
-  z-index: 1;
+.section-2-content {
+  display: flex;
   width: 100%;
   height: 100%;
-  pointer-events: none;
-  display: flex;
-}
-
-.section-2-border-layer:has(.section-2-border-wrap.is-editing) {
-  z-index: 23;
-}
-
-.section-2-border-slot {
-  position: relative;
-  width: 50%;
-  height: 100%;
-  pointer-events: none;
-}
-
-.section-2-border-wrap.is-editing {
-  pointer-events: auto;
-}
-
-.section-2-border-slot-left {
-  transform: scaleX(-1);
-  transform-origin: center;
-}
-
-.section-2-border-top-right {
-  right: 0;
-}
-
-.sliced-border-decoration {
-  overflow: visible;
-}
-
-.sliced-border-decoration.is-editing {
-  z-index: 23;
-  pointer-events: auto;
-}
-
-.sliced-border-guides {
-  fill: none;
-  pointer-events: all;
-}
-
-.slice-guide-line {
-  stroke: rgba(255, 31, 31, 0.9);
-  stroke-dasharray: 7 5;
-  stroke-width: 1.5;
-  pointer-events: none;
-}
-
-.slice-guide-hit {
-  stroke: transparent;
-  stroke-width: 28;
-  pointer-events: stroke;
-}
-
-.slice-guide-hit-x {
-  cursor: ew-resize;
-}
-
-.slice-guide-hit-y {
-  cursor: ns-resize;
-}
-
-.slice-guide-dragging,
-.slice-guide-dragging * {
-  cursor: grabbing !important;
-  user-select: none !important;
+  align-items: center;
+  justify-content: center;
 }
 
 .scroll-section-mint {
   background: #b8f2e6;
 }
 
+/* The book's width follows the window: it keeps an 80px gutter each side
+   (room for the gold corners and the tilt's perspective spread), fits the
+   window's height too, and stays between 320px and 860px (or the pages'
+   own width, if smaller). */
 .book-shell {
+  --book-gutter: 80px;
   --book-responsive-min-width: 320px;
-  --book-responsive-max-width: calc(var(--book-page-width) * 2);
-  --book-responsive-fluid-width: calc(100vw - 64px);
+  --book-responsive-max-width: min(calc(var(--book-page-width) * 2), 860px);
+  --book-responsive-fluid-width: min(
+    calc(100vw - var(--book-gutter) * 2),
+    calc((100svh - 240px) * 2 / var(--book-page-ratio))
+  );
   --book-stage-width: clamp(
     var(--book-responsive-min-width),
     var(--book-responsive-fluid-width),
     var(--book-responsive-max-width)
   );
+  /* Pages keep their ratio, but a narrow book never gets flatter than 280px
+     (or the window allows): the pages grow taller instead. */
+  --book-stage-height: max(
+    calc((var(--book-stage-width) / 2) * var(--book-page-ratio)),
+    min(280px, calc(100svh - 280px))
+  );
   position: relative;
   z-index: 2;
   display: flex;
-  width: min(100%, calc(var(--book-stage-width) + 64px));
+  width: min(100%, calc(var(--book-stage-width) + var(--book-gutter) * 2));
   min-height: 100vh;
   align-items: center;
   justify-content: center;
-  padding: 64px 32px;
+  padding: 64px var(--book-gutter);
   perspective: var(--book-perspective);
+}
+
+/* Resizing (or a phone turning) can cross the phone breakpoint, where
+   pages switch from turning sideways to turning up; without this every
+   page would visibly swing round to its new layout. */
+.is-resizing .book-shell,
+.is-resizing .book-shell * {
+  transition: none !important;
 }
 
 .book-composition {
@@ -405,7 +749,7 @@ a {
   --book-gold-corner-x: -34px;
   --book-gold-corner-y: -27px;
   width: var(--book-stage-width);
-  height: calc((var(--book-stage-width) / 2) * var(--book-page-ratio));
+  height: var(--book-stage-height);
   transform: scale(var(--book-scale)) rotateX(var(--book-tilt-x));
   transform-style: preserve-3d;
   backface-visibility: hidden;
@@ -450,44 +794,129 @@ a {
   justify-content: center;
 }
 
-.book-skill-layout {
-  z-index: -3;
-  --book-skill-layout-width: 73%;
-  --book-skill-layout-gap: 7%;
+/* Page 1: chapter title. Design sizes are 67px / 30px on a ~665px-wide page
+   (title fills ~65% of the page, as in the reference); cqw keeps that
+   proportion at the site's book size, capped at the design sizes. */
+.book-page-chapter {
+  container-type: inline-size;
+}
+
+/* Faint ornamental frame behind the chapter title
+   (public/book-chapter-frame.webp, a transparent image), set in a little
+   from the page edges and stretched to the page's shape.
+   --chapter-frame-inset / --chapter-frame-opacity: how far in, how faint. */
+.book-chapter-frame {
+  --chapter-frame-inset: 3.5%;
+  --chapter-frame-opacity: 0.1;
+  position: absolute;
+  inset: var(--chapter-frame-inset);
+  width: calc(100% - var(--chapter-frame-inset) * 2);
+  height: calc(100% - var(--chapter-frame-inset) * 2);
+  object-fit: fill;
+  opacity: var(--chapter-frame-opacity);
+  pointer-events: none;
+  user-select: none;
+}
+
+.book-chapter-title {
   position: relative;
+}
+
+.book-chapter-title {
   display: flex;
-  width: var(--book-skill-layout-width);
-  height: 85%;
+  width: 80%;
   flex-direction: column;
-  justify-content: center;
-  gap: var(--book-skill-layout-gap);
-  transform: none;
+  align-items: center;
+  gap: 0.1em;
+  font-family: "Geist", "Geist Placeholder", sans-serif;
+  font-weight: 900;
+  text-align: center;
+  text-transform: uppercase;
+  text-wrap: balance;
 }
 
-.book-skill-art {
-  display: flex;
-  width: 100%;
-  min-height: 0;
+.book-chapter-label {
+  margin: 0;
+  color: #888178;
+  font-size: min(30px, 4.5cqw);
+  font-weight: 900;
+  line-height: 1;
+  letter-spacing: -0.02em;
 }
 
-.book-skill-art img {
+.book-chapter-heading {
+  margin: 0;
+  color: #473928;
+  /* min-content puts each word on its own line, as in the reference. */
+  width: min-content;
+  font-size: min(67px, 10.07cqw);
+  font-weight: 900;
+  line-height: 0.95;
+  letter-spacing: -0.03em;
+}
+
+/* Rive eyes piled on the chapter-title page (ChapterEyes in main.jsx). The
+   layer sits over the left page, floating just above the turned pages, and
+   lets clicks through everywhere except on the eyes themselves. It is only
+   shown while the book is open at the chapter: it hides the moment a page
+   starts to turn over it, and comes back once a page turning away from it
+   has landed. */
+.chapter-eyes {
+  --chapter-eye-size: 72px;
+  position: absolute;
+  top: 0;
+  left: 0;
+  z-index: 30;
+  width: 50%;
+  height: 100%;
+  overflow: hidden;
+  border-radius: 6px 0 0 6px;
+  opacity: 0;
+  visibility: hidden;
+  pointer-events: none;
+  transform: translateZ(6px);
+  transition:
+    opacity 120ms ease,
+    visibility 0s linear 120ms;
+}
+
+.chapter-eyes.is-active {
+  opacity: 1;
+  visibility: visible;
+  transition:
+    opacity 200ms ease var(--book-flip-duration),
+    visibility 0s linear var(--book-flip-duration);
+}
+
+.chapter-eye {
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: var(--chapter-eye-size);
+  height: var(--chapter-eye-size);
+  border-radius: 50%;
+  cursor: grab;
+  pointer-events: auto;
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
+  /* Parked above the page until the physics loop places it. */
+  transform: translate3d(0, -200%, 0);
+  will-change: transform;
+}
+
+.chapter-eye.is-dragging {
+  z-index: 5;
+  cursor: grabbing;
+}
+
+.chapter-eyes-canvas {
+  position: absolute;
+  inset: 0;
   display: block;
   width: 100%;
   height: 100%;
-  object-fit: contain;
-}
-
-.book-skill-art-chapter {
-  width: 65%;
-  height: 18%;
-}
-
-.book-skill-art-list {
-  height: 60%;
-}
-
-.book-skill-art-imagery {
-  height: 24%;
+  pointer-events: none;
 }
 
 .book-stage-backplate {
@@ -548,16 +977,31 @@ a {
   z-index: -1;
 }
 
-.decoration-book-bottom-3 {
-  left: 50%;
-  bottom: -36px;
-  width: 63px;
-  height: 26px;
-  z-index: -1;
-  border-radius: 0 0 10px 10px;
-  transform: translateX(-50%);
-  outline: 2.4px solid #9E6723;
+/* Half of the spine tab: a rounded box stroked on every side but the
+   spine, so the two halves meet as one tab when the book is open. */
+.decoration-book-tab {
+  --tab-half: 34px;
+  bottom: -38px;
+  box-sizing: border-box;
+  width: var(--tab-half);
+  height: 31px;
+  /* Behind the bottom edge pieces (z-index -1): only its lower part shows. */
+  z-index: -2;
+  border: 2.4px solid #9E6723;
+  outline: none;
   background-color: #B67846;
+}
+
+.decoration-book-tab-left {
+  right: 50%;
+  border-right: 0;
+  border-radius: 0 0 0 12px;
+}
+
+.decoration-book-tab-right {
+  left: 50%;
+  border-left: 0;
+  border-radius: 0 0 12px 0;
 }
 
 .book-gold-corner {
@@ -615,11 +1059,29 @@ a {
   background: transparent;
   cursor: pointer;
   outline: none;
-  transform: rotateY(0deg);
+  /* Per-sheet depths (set in FlipBook) so stacked pages never share a plane:
+     in 3D, z-index is ignored and coplanar pages flicker. Each transform
+     lifts first and rotates second, so the spine edge stays on the spine
+     all through a turn (the other way round it slides sideways by the
+     lift and opens a gap at the fold). --sheet-depth
+     orders the unflipped pile (first sheet on top); --sheet-flipped-depth
+     orders the flipped pile, last-flipped sheet on top. Both keep every sheet above
+     the static book layers at z=0. */
+  transform: translateZ(var(--sheet-depth, 0px)) rotateY(0deg);
   transform-origin: 0 0;
   transform-style: preserve-3d;
-  transition: transform var(--book-flip-duration) var(--book-easing);
+  transition: transform var(--sheet-flip-duration, var(--book-flip-duration)) var(--book-easing);
   user-select: none;
+}
+
+/* Covered by other sheets and nothing turning: skip drawing it. */
+.book-sheet.is-buried {
+  visibility: hidden;
+}
+
+/* Page animations only run on the pages that can be seen. */
+.book-page:not(.is-live) .vector-bender-word-row {
+  animation-play-state: paused;
 }
 
 .book-sheet:disabled {
@@ -627,15 +1089,272 @@ a {
 }
 
 .book-sheet.is-flipped {
-  transform: rotateY(-180deg);
+  transform: translateZ(var(--sheet-flipped-depth, 0px)) rotateY(-180deg);
 }
 
 .book-sheet.is-active-forward:not(:disabled):not(.is-animating):hover {
-  transform: rotateY(var(--book-hover-forward-angle));
+  transform: translateZ(var(--sheet-depth, 0px)) rotateY(var(--book-hover-forward-angle));
 }
 
 .book-sheet.is-active-backward:not(:disabled):not(.is-animating):hover {
-  transform: rotateY(var(--book-hover-backward-angle));
+  transform: translateZ(var(--sheet-flipped-depth, 0px)) rotateY(var(--book-hover-backward-angle));
+}
+
+/* ---- Front cover (BookCover in main.jsx) -------------------------------
+   Closed (.is-cover-closed on .book-composition): the cover lies over the
+   right-hand pages and the decoration's left half is clipped away. The book
+   doesn't move: closed, it sits right of centre (where its right half will
+   be), and opening swings the cover over the spine like a page, so the open
+   book is simply centred.
+   The box is the right page plus the board's overhang (13px out, 8px up,
+   4px down); its inside face mirrors that onto the left half, where it
+   matches the static board, so hiding it after the intro changes nothing.
+   --book-cover-duration is set by FlipBook (BOOK_COVER_OPEN_DURATION). */
+/* Until the cover lands, its inside face stands in for the left half of the
+   board (it carries the same bottom edge), so that half stays clipped and
+   the swap on landing is invisible. */
+.book-composition.is-cover-shut .book-decoration-layer {
+  clip-path: inset(-120px -120px -120px 50%);
+}
+
+/* Closed, the tab is a whole one on the cover's front (.book-cover-front-tab);
+   the board's right half appears once the cover's front has turned away. */
+.decoration-book-tab-right {
+  transition: visibility 0s calc(var(--book-cover-duration, 900ms) * 0.4);
+}
+
+.book-composition.is-cover-closed .decoration-book-tab-right {
+  visibility: hidden;
+}
+
+
+.book-cover {
+  position: absolute;
+  top: -8px;
+  bottom: -4px;
+  left: 50%;
+  z-index: 200;
+  width: calc(50% + 13px);
+  pointer-events: none;
+  /* Its lift is the standalone `translate` (applied before `transform`, so
+     the same as translateZ() first), which lets it have its own timing:
+     the cover swings with its hinge held above the whole page stack and
+     only settles to the board at the end. If the lift went down during the
+     swing, the hinge would sink between the pages, and the strip of cover
+     past the spine (.book-cover-front starts 3px over it) would cut
+     through them: crossing planes that the browser re-sorts every frame,
+     seen as flickering layers at the spine.
+     4px clear of the top page: closer, some GPUs draw the page edges at the
+     spine through the cover as a dashed line, and the 3px past the spine
+     must stay above the pages at any angle. */
+  translate: 0 0 calc(var(--cover-depth, 6px) + 4px);
+  transform: rotateY(0deg);
+  transform-origin: 0 50%;
+  transform-style: preserve-3d;
+  transition:
+    transform var(--book-cover-duration, 900ms) cubic-bezier(0.45, 0.05, 0.25, 1),
+    translate calc(var(--book-cover-duration, 900ms) * 0.2) ease-out calc(var(--book-cover-duration, 900ms) * 0.8);
+}
+
+/* Open: flat on the left, just above the static board and below every
+   turned page (those sit at 0.5px and up). */
+.book-cover.is-open {
+  translate: 0 0 0.25px;
+  transform: rotateY(-180deg);
+}
+
+.book-cover.is-done {
+  visibility: hidden;
+}
+
+.book-cover-face {
+  position: absolute;
+  inset: 0;
+  backface-visibility: hidden;
+}
+
+.book-cover-board {
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  background-color: #CC9046;
+  outline: 2.4px solid #9E6723;
+}
+
+/* Outside: board with a darker groove along the spine and an embossed
+   double frame. It reaches 21px further down than the box, over the
+   board's bottom edge (.decoration-book-bottom-2 ends 25px below the
+   pages), so the closed book shows no strip under the cover. */
+/* The front is bigger than the box on three sides: it reaches as far as
+   the board's own right corners (.book-gold-corner-top/bottom-right) and
+   bottom edge, so the closed cover hides them and they're simply there
+   when it lifts. It also starts 3px past the spine so its rounded corner
+   hides the edge's end. */
+.book-cover-front {
+  top: -19px;
+  right: -18px;
+  bottom: -35px;
+  left: -3px;
+  border-radius: 6px 16px 16px 6px;
+}
+
+/* Inside, the board stops at the page's bottom like the static board, so
+   the grey strip under the page shows its full height. */
+.book-cover-back .book-cover-board {
+  bottom: 4px;
+}
+
+.book-cover-front .book-cover-board {
+  background-image: linear-gradient(to right, rgba(110, 66, 20, 0.35), rgba(110, 66, 20, 0) 22px);
+}
+
+/* Where the frame sits on the board; the title is centred in the same box. */
+.book-cover-front {
+  --cover-frame-inset: 22px 26px 22px 34px;
+}
+
+.book-cover-frame {
+  position: absolute;
+  inset: var(--cover-frame-inset);
+  border: 2.4px solid #9E6723;
+  border-radius: 6px;
+  box-shadow:
+    inset 0 0 0 6px #CC9046,
+    inset 0 0 0 7.5px rgba(158, 103, 35, 0.55);
+  opacity: 0.8;
+}
+
+/* The title pressed into the closed cover, a shade darker than the board,
+   centred in the frame. Sized from the page width so it scales with the
+   book. */
+.book-cover-title {
+  position: absolute;
+  inset: var(--cover-frame-inset);
+  /* The global p rule sets width: 100%, which would win over the inset. */
+  width: auto;
+  display: grid;
+  place-items: center;
+  margin: 0;
+  color: #B47E3C;
+  font-family: "Geist", "Geist Placeholder", sans-serif;
+  font-size: calc(var(--book-page-width, 480px) * 0.135);
+  font-weight: 900;
+  line-height: 0.92;
+  letter-spacing: -0.03em;
+  text-align: center;
+  text-transform: uppercase;
+  user-select: none;
+}
+
+/* Inside: seen once the cover has swung to the left; drawn like the open
+   book's left half (board plus page block). */
+.book-cover-back {
+  border-radius: 8px 2px 2px 8px;
+  transform: rotateY(180deg);
+}
+
+/* The board's bottom edge (.decoration-book-bottom / -2) for the left
+   half, in this face's mirrored box: its left is 13px past the book's left
+   edge and its bottom 4px below the pages. */
+.book-cover-edge {
+  position: absolute;
+  /* Stroked with borders (outline can't skip a side): none on the spine
+     side, where it meets the board's right half, and 1px over the spine so
+     no seam shows. The box is the outline-sized one of the static edge. */
+  right: -1px;
+  left: 25.6px;
+  box-sizing: border-box;
+  height: 19.8px;
+  border: 2.4px solid #9E6723;
+  border-right: 0;
+  background-color: #CC9046;
+}
+
+.book-cover-edge-1 {
+  bottom: -11.4px;
+  border-color: #A17649;
+  background-color: #AA8A6C;
+}
+
+.book-cover-edge-2 {
+  bottom: -23.4px;
+}
+
+/* The closed book's tab: the half that shows on this side of the spine,
+   stroked all round, from the cover's spine edge and under the board. */
+.book-cover-front-tab {
+  left: 0;
+  bottom: -12px;
+  z-index: 0;
+  width: calc(var(--tab-half) + 3px);
+  border-radius: 0 0 12px 8px;
+}
+
+/* The left half of the spine tab (same size as .decoration-book-tab-left),
+   at the spine end of this mirrored face. */
+.book-cover-tab {
+  /* 1px over the spine so no seam shows against the board's right half. */
+  right: -1px;
+  bottom: -34px;
+  border-right: 0;
+  border-radius: 0 0 0 12px;
+}
+
+.book-cover-page {
+  position: absolute;
+  top: 8px;
+  right: 0;
+  bottom: 4px;
+  left: 13px;
+  border-radius: 6px 0 0 6px;
+  background: #FFF9F3;
+  outline: 2.4px solid #CDBDAF;
+}
+
+/* Same art and spots as the static corners (.book-gold-corner-*), measured
+   from the cover's box instead of the book's. */
+.book-cover-corner {
+  position: absolute;
+  display: block;
+  width: 58px;
+  height: auto;
+  pointer-events: none;
+  user-select: none;
+}
+
+/* Same distance from the front's (bigger) edges as before. */
+.book-cover-corner-top-right {
+  top: -18.6px;
+  right: -18px;
+}
+
+.book-cover-corner-bottom-right {
+  right: -16px;
+  bottom: -14px;
+}
+
+.book-cover-corner-top-left {
+  top: -22px;
+  left: -15px;
+  transform: rotate(270deg);
+}
+
+.book-cover-corner-bottom-left-inside {
+  bottom: -35px;
+  left: -16px;
+  transform: scaleX(-1);
+}
+
+/* Phone-only corners (see the phone block). */
+.book-cover-corner-bottom-left,
+.book-cover-corner-top-right-inside {
+  display: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .book-cover {
+    transition: none;
+  }
 }
 
 .book-face {
@@ -658,7 +1377,7 @@ a {
 }
 
 .book-page {
-  background-color: #ffffff;
+  background-color: #FFF9F3;
 }
 
 .book-page-front {
@@ -685,80 +1404,26 @@ a {
 }
 
 .book-page-3 {
-  background-color: #ffffff;
   background-position: right top;
 }
 
-.book-page-front-3 {
-  overflow: visible;
-  backface-visibility: visible;
-}
-
-.book-page-front-3::before {
-  z-index: 2;
-}
-
-.book-page-front-3::after {
-  z-index: 0;
-}
-
-.book-page-saver {
-  --book-page-saver-width: 12%;
-  --book-page-saver-left: 1px;
-  --book-page-saver-right: auto;
-  --book-page-saver-top: -13%;
-  position: absolute;
-  left: var(--book-page-saver-left);
-  right: var(--book-page-saver-right);
-  top: var(--book-page-saver-top);
-  z-index: 4;
-  width: var(--book-page-saver-width);
-  pointer-events: none;
-  transform: translateZ(0.25px);
-  transform-style: preserve-3d;
-  backface-visibility: visible;
-}
-
-.book-page-saver img {
-  display: block;
-  width: 100%;
-  height: auto;
-  transform: translateZ(0);
-  backface-visibility: visible;
-}
-
-.book-page-saver-back img {
-  transform: translateZ(0) scaleX(-1);
-}
-
-.book-page-saver-back {
-  display: none;
-  --book-page-saver-left: auto;
-  --book-page-saver-right: 1px;
-}
-
 .book-page-4 {
-  background-color: #ffffff;
   background-position: left top;
 }
 
 .book-page-5 {
-  background-color: #ffffff;
   background-position: right top;
 }
 
 .book-page-6 {
-  background-color: #ffffff;
   background-position: left top;
 }
 
 .book-page-7 {
-  background-color: #ffffff;
   background-position: right top;
 }
 
 .book-page-8 {
-  background-color: #ffffff;
   background-position: left top;
 }
 
@@ -784,14 +1449,21 @@ a {
   text-rendering: geometricPrecision;
 }
 
+/* On a narrow page the label gives way first (ellipsis), then the dots,
+   so the link on the right always shows in full. */
 .vector-bender-meta-row {
   display: grid;
-  grid-template-columns: max-content minmax(24px, 1fr) max-content;
+  grid-template-columns: minmax(0, max-content) minmax(10px, 1fr) max-content;
   align-items: center;
   gap: clamp(8px, 2.2cqw, 16px);
   min-height: clamp(18px, 4.45cqw, 33px);
   color: #A89B90;
   white-space: nowrap;
+}
+
+.vector-bender-meta-row > :first-child {
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .vector-bender-meta-row-top {
@@ -807,11 +1479,6 @@ a {
   transform: translateY(0.5px);
 }
 
-.vector-bender-link {
-  text-decoration: underline;
-  text-underline-offset: 2px;
-}
-
 .vector-bender-illustration-panel {
   position: relative;
   display: block;
@@ -819,6 +1486,7 @@ a {
   min-height: 0;
   flex: 1 1 auto;
   overflow: visible;
+  border-radius: 12px;
   background: linear-gradient(180deg, #ffdaf8, #ffdbf8);
 }
 
@@ -827,6 +1495,8 @@ a {
   inset: 0;
   z-index: 1;
   overflow: hidden;
+  /* Clips the scrolling words to the panel's rounded corners. */
+  border-radius: inherit;
   pointer-events: none;
 }
 
@@ -859,13 +1529,12 @@ a {
   position: absolute;
   left: 50%;
   top: 45%;
-  z-index: 2;
+  z-index: 4;
   width: var(--vector-bender-rive-width);
   height: var(--vector-bender-rive-height);
-  filter: brightness(1.1) hue-rotate(-1deg);
   overflow: visible;
   pointer-events: none;
-  transform: translate(-50%, -50%);
+  transform: translate3d(-50%, -50%, 0.35px);
 }
 
 .vector-bender-rive-canvas {
@@ -904,12 +1573,7 @@ a {
   overflow: hidden;
 }
 
-.book-face.has-rive {
-  overflow: visible;
-}
-
-.book-face::before,
-.book-face::after {
+.book-face::before {
   content: "";
   position: absolute;
   inset: 0;
@@ -926,12 +1590,6 @@ a {
   backface-visibility: hidden;
 }
 
-.book-face::after {
-  z-index: 1;
-  background: transparent;
-  transition: background calc(var(--book-flip-duration) / 2) var(--book-easing);
-}
-
 .book-face-front::before {
   border-color: #d1c2b4;
 }
@@ -945,43 +1603,46 @@ a {
   transform: rotateY(180deg);
 }
 
-.book-sheet.is-flipped .book-face-front::after,
-.book-face-back::after {
-  background: rgba(0, 0, 0, 0.2);
-}
-
-.book-sheet.is-flipped .book-face-back::after,
-.book-sheet.is-active-forward:not(:disabled):not(.is-animating):hover .book-face-front::after,
-.book-sheet.is-active-backward:not(:disabled):not(.is-animating):hover .book-face-back::after {
-  background: rgba(0, 0, 0, 0.03);
-}
-
-.book-page-label {
-  max-width: 70%;
-  text-align: center;
-}
-
 @media (max-width: 600px) {
-  .section-2 {
-    min-height: 100svh;
-    align-items: center;
-    overflow-x: hidden;
-    overflow-y: visible;
+  /* Phones keep section 2 plain: no sticky scroll track, just a full-height
+     section scrolling normally. (Section 1 keeps its scroll animation.) */
+  .section-2-scroll {
+    height: auto;
+    overflow-x: visible;
+  }
+
+  .section-interlude {
+    position: relative;
+    height: 100svh;
+    min-height: 0;
+    overflow: visible;
   }
 
   .book-shell {
-    --book-responsive-min-width: 350px;
-    --book-responsive-max-width: 520px;
-    --book-responsive-fluid-width: calc(100vw - 40px);
-    width: 90%;
+    /* Pages stack vertically here, and the book adapts to the phone screen:
+       width and height are set independently as % of the screen, capped by
+       the Book panel settings (Page width, and two stacked Page heights).
+       --book-phone-width / --book-phone-height: share of the screen width /
+       height the book takes (72% height leaves room for padding and frame). */
+    --book-phone-width: 78vw;
+    --book-phone-height: 72svh;
+    --book-responsive-min-width: 0px;
+    --book-responsive-max-width: var(--book-page-width);
+    --book-responsive-fluid-width: var(--book-phone-width);
+    --book-stage-height: min(calc(var(--book-page-height) * 2), var(--book-phone-height));
+    /* Full width without side padding so --book-phone-width is a true share
+       of the screen. */
+    width: 100%;
+    padding-inline: 0;
     min-height: 100svh;
     perspective: 1200px;
   }
 
   .book-composition {
     --book-gold-corner-width: 46px;
+    flex-shrink: 0;
     width: var(--book-stage-width);
-    height: calc(var(--book-stage-width) * var(--book-page-ratio) * 2);
+    height: var(--book-stage-height);
     transform: scale(var(--book-scale)) rotateX(0deg);
   }
 
@@ -1000,10 +1661,11 @@ a {
     justify-content: center;
   }
 
-  .book-skill-layout {
-    --book-skill-layout-width: 68%;
-    --book-skill-layout-gap: 6%;
-    height: 78%;
+  /* The book is stacked here: the chapter page is the top half. */
+  .chapter-eyes {
+    width: 100%;
+    height: 50%;
+    border-radius: 6px 6px 0 0;
   }
 
   .book-sheet {
@@ -1012,20 +1674,112 @@ a {
     left: 0;
     width: 100%;
     height: 50.1%;
-    transform: rotateX(0deg);
+    transform: translateZ(var(--sheet-depth, 0px)) rotateX(0deg);
     transform-origin: 50% 0;
   }
 
   .book-sheet.is-flipped {
-    transform: rotateX(180deg);
+    transform: translateZ(var(--sheet-flipped-depth, 0px)) rotateX(180deg);
   }
 
   .book-sheet.is-active-forward:not(:disabled):not(.is-animating):hover {
-    transform: rotateX(var(--book-hover-angle));
+    transform: translateZ(var(--sheet-depth, 0px)) rotateX(var(--book-hover-angle));
   }
 
   .book-sheet.is-active-backward:not(:disabled):not(.is-animating):hover {
-    transform: rotateX(calc(180deg - var(--book-hover-angle)));
+    transform: translateZ(var(--sheet-flipped-depth, 0px)) rotateX(calc(180deg - var(--book-hover-angle)));
+  }
+
+  /* Cover: the book is stacked here, so the closed book is the bottom half,
+     the cover hinges at the middle and swings up. The box is the bottom
+     page plus the board's overhang (11px each side, 8px down). */
+  .book-composition.is-cover-shut .book-decoration-layer {
+    clip-path: inset(50% -120px -120px -120px);
+  }
+
+  /* The open cover is the top half here, which has no bottom edge. */
+  .book-cover-back .book-cover-board {
+    bottom: 0;
+  }
+
+  .book-cover-edge,
+  .book-cover-tab {
+    display: none;
+  }
+
+  .book-cover {
+    top: 50%;
+    right: -11px;
+    bottom: -8px;
+    left: -11px;
+    width: auto;
+    transform: rotateX(0deg);
+    transform-origin: 50% 0;
+  }
+
+  .book-cover.is-open {
+    transform: rotateX(180deg);
+  }
+
+  /* Down over the board's bottom edge, which ends 23px below the pages. */
+  .book-cover-front {
+    top: 0;
+    right: 0;
+    left: 0;
+    bottom: -15px;
+    border-radius: 6px 6px 14px 14px;
+  }
+
+  .book-cover-front .book-cover-board {
+    background-image: linear-gradient(to bottom, rgba(110, 66, 20, 0.35), rgba(110, 66, 20, 0) 18px);
+  }
+
+  .book-cover-front {
+    --cover-frame-inset: 22px 18px 18px;
+  }
+
+  .book-cover-back {
+    border-radius: 8px 8px 2px 2px;
+    transform: rotateX(180deg);
+  }
+
+  .book-cover-page {
+    top: 8px;
+    right: 11px;
+    bottom: 0;
+    left: 11px;
+    border-radius: 6px 6px 0 0;
+  }
+
+  .book-cover-corner-top-right,
+  .book-cover-corner-bottom-left-inside {
+    display: none;
+  }
+
+  .book-cover-corner-bottom-left,
+  .book-cover-corner-top-right-inside {
+    display: block;
+  }
+
+  .book-cover-corner-bottom-left {
+    bottom: -10px;
+    left: -12px;
+    transform: scaleX(-1);
+  }
+
+  .book-cover-corner-bottom-right {
+    right: -12px;
+    bottom: -10px;
+  }
+
+  .book-cover-corner-top-left {
+    top: -17px;
+    left: -13px;
+  }
+
+  .book-cover-corner-top-right-inside {
+    top: -15px;
+    right: -13px;
   }
 
   .book-face-front {
@@ -1070,13 +1824,6 @@ a {
   .vector-bender-carousel-track p,
   .vector-bender-word-row {
     font-size: clamp(28px, min(18cqw, 23cqh), 78px);
-  }
-
-  .book-page-saver {
-    display: none;
-    --book-page-saver-width: 14%;
-    --book-page-saver-left: 8%;
-    --book-page-saver-top: -18%;
   }
 
   .book-gold-corner-top-left {
@@ -1134,34 +1881,25 @@ a {
     height: 12px;
   }
 
-  .decoration-book-bottom-3 {
-    bottom: -34px;
-    width: 56px;
-    height: 24px;
+  .decoration-book-tab {
+    --tab-half: 30px;
+    bottom: -36px;
+    height: 28px;
   }
-}
 
-.book-rive-wrap {
-  position: absolute;
-  left: 50%;
-  top: 50%;
-  width: var(--book-rive-width);
-  height: var(--book-rive-height);
-  overflow: visible;
-  pointer-events: auto;
-  transform: translate(-50%, -50%) translate(var(--book-rive-x), var(--book-rive-y));
-}
+  /* The phone's closed book is the bottom half, where the board's tab
+     already is whole. */
+  .book-composition.is-cover-closed .decoration-book-tab-right {
+    visibility: visible;
+  }
 
-.book-rive-wrap[data-interactive="false"] {
-  pointer-events: none;
-}
+  .decoration-book-tab-right {
+    transition: none;
+  }
 
-.book-rive-canvas {
-  display: block;
-  width: 100%;
-  height: 100%;
-  overflow: visible;
-  pointer-events: auto;
+  .book-cover-front-tab {
+    display: none;
+  }
 }
 
 .book-rive-metadata-canvas {
@@ -1215,7 +1953,7 @@ a {
   flex-direction: column;
   align-items: center;
   justify-content: flex-start;
-  gap: 12px;
+  gap: 14px;
   padding: 0;
 }
 
@@ -1230,6 +1968,129 @@ h1 {
   line-height: 98%;
   text-transform: capitalize;
   word-break: break-word;
+}
+
+/* Title reveal. Each word is filled by a wide gradient clipped to its letters:
+   text colour -> a glowing band -> transparent. Sliding the gradient from
+   right to left makes the word appear left to right behind the glow.
+   --reveal-glow: colour of the sweeping band.
+   --reveal-duration / --reveal-stagger / --reveal-delay: timing per word. */
+.reveal-title {
+  --reveal-text: rgb(4, 18, 46);
+  --reveal-glow: #ff9a3d;
+  --reveal-duration: 900ms;
+  --reveal-stagger: 110ms;
+  --reveal-delay: 0ms;
+}
+
+.reveal-word {
+  display: inline-block;
+  /* Room for letters that reach past the word's box (tight letter-spacing,
+     descenders), which the text clip would otherwise cut off. */
+  margin: -0.12em -0.08em;
+  padding: 0.12em 0.08em;
+  background-image: linear-gradient(
+    to right,
+    var(--reveal-text) 0%,
+    var(--reveal-text) 33%,
+    var(--reveal-glow) 50%,
+    transparent 67%,
+    transparent 100%
+  );
+  background-position: 100% 0;
+  background-size: 330% 100%;
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+  -webkit-text-fill-color: transparent;
+  animation: reveal-word var(--reveal-duration) cubic-bezier(0.65, 0, 0.35, 1) forwards;
+  animation-delay: calc(var(--reveal-delay) + var(--word-index, 0) * var(--reveal-stagger));
+}
+
+@keyframes reveal-word {
+  to {
+    background-position: 0% 0;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .reveal-word {
+    background-position: 0% 0;
+    animation: none;
+  }
+}
+
+/* Let Rive finish initializing before starting the entrance sequence. Pausing
+   (rather than delaying by a guess) preserves the stagger on fast and slow
+   devices; the hero also releases this gate on load failure or timeout. */
+.section-1:not(.is-hero-ready) .reveal-word,
+.section-1:not(.is-hero-ready) .reveal-blur-word,
+.section-1:not(.is-hero-ready) .actions .button,
+.section-1:not(.is-hero-ready) .vine-layer-reveal,
+.section-1:not(.is-hero-ready) .vine-reveal-glow,
+.section-1:not(.is-hero-ready) .hero-backdrop-reveal::before {
+  animation-play-state: paused;
+}
+
+/* Subtitle and button reveals: each piece starts invisible, blurred and a
+   little low, then settles into place - subtitle word by word, then the
+   buttons one by one. Timed to follow the title reveal above.
+   --reveal-blur-*: shared look. --reveal-subtitle-* / --reveal-buttons-*:
+   when each group starts and the gap between its pieces. */
+.copy-card {
+  --reveal-blur-duration: 700ms;
+  --reveal-blur-amount: 5px;
+  --reveal-blur-rise: 10px;
+  --reveal-subtitle-delay: 750ms;
+  --reveal-subtitle-stagger: 28ms;
+  --reveal-buttons-delay: 1400ms;
+  --reveal-buttons-stagger: 110ms;
+}
+
+.reveal-blur-word {
+  display: inline-block;
+  animation: reveal-blur var(--reveal-blur-duration) cubic-bezier(0.22, 0.61, 0.36, 1) backwards;
+  animation-delay: calc(var(--reveal-subtitle-delay) + var(--word-index, 0) * var(--reveal-subtitle-stagger));
+}
+
+.actions .button {
+  animation: reveal-blur var(--reveal-blur-duration) cubic-bezier(0.22, 0.61, 0.36, 1) backwards;
+  animation-delay: calc(var(--reveal-buttons-delay) + var(--reveal-index, 0) * var(--reveal-buttons-stagger));
+}
+
+.actions .button:nth-child(2) {
+  --reveal-index: 1;
+}
+
+.actions .button:nth-child(3) {
+  --reveal-index: 2;
+}
+
+.actions .button:nth-child(4) {
+  --reveal-index: 3;
+}
+
+/* Uses the standalone translate property, so it doesn't fight the buttons'
+   own press scale. */
+@keyframes reveal-blur {
+  from {
+    opacity: 0;
+    filter: blur(var(--reveal-blur-amount));
+    translate: 0 var(--reveal-blur-rise);
+  }
+
+  to {
+    opacity: 1;
+    filter: blur(0);
+    translate: 0 0;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .reveal-blur-word,
+  .actions .button {
+    animation: none;
+  }
 }
 
 p {
@@ -1251,26 +2112,83 @@ p {
   width: 100%;
   align-items: center;
   justify-content: center;
-  gap: 6px;
+  gap: 12px;
 }
 
+/* Chunky "spring" buttons (from the flower-portfolio site): the link itself
+   is the darker base slab, and .button-face is the lighter cap sitting 6px
+   above it. Pressing drops the cap flush onto the base, lightens it and
+   fades the label/icon to the base colour.
+   Each colour has a *-start value (top of the section-1 scroll) and an *-end
+   value (bottom); the buttons blend from one to the other with
+   --hero-progress as the hero closes. */
 .button {
+  --button-face-start: #d8eaff;
+  --button-face-end: #e9f4c1;
+  --button-face-pressed-start: #edf5ff;
+  --button-face-pressed-end: #f9ffe5;
+  /* base slab, border, and the label/icon while pressed */
+  --button-base-start: #92afd2;
+  --button-base-end: #bfd49d;
+  /* label and icons */
+  --button-text-start: #2c425c;
+  --button-text-end: #31513e;
+  --button-mix: calc(var(--hero-progress, 0) * 100%);
+  --button-face: color-mix(in oklab, var(--button-face-start), var(--button-face-end) var(--button-mix));
+  --button-face-pressed: color-mix(
+    in oklab,
+    var(--button-face-pressed-start),
+    var(--button-face-pressed-end) var(--button-mix)
+  );
+  --button-base: color-mix(in oklab, var(--button-base-start), var(--button-base-end) var(--button-mix));
+  --button-border: var(--button-base);
+  --button-text: color-mix(in oklab, var(--button-text-start), var(--button-text-end) var(--button-mix));
+  --button-lift: 6px;
+  position: relative;
   display: flex;
-  min-height: 51px;
+  height: 54px;
+  flex: none;
+  border-radius: 6px;
+  background: var(--button-base);
+  color: var(--button-text);
+  cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.button-face {
+  position: absolute;
+  inset: calc(var(--button-lift) * -1) 0 var(--button-lift);
+  display: flex;
   align-items: center;
   justify-content: center;
-  gap: 10px;
-  border: 1px solid #ffffff;
-  border-radius: 10px;
-  background: #03112d;
-  color: #ffffff;
-  box-shadow: none;
+  overflow: hidden;
+  border: 2px solid var(--button-border);
+  border-radius: 6px;
+  background: var(--button-face);
+  /* Only the press animates. A colour transition here would restart on
+     every scroll frame (the colours follow --hero-progress) and keep the
+     page restyling the buttons all through the scroll. */
+  transition: inset 50ms linear;
+}
+
+.button:active .button-face {
+  inset: 0;
+  transition:
+    inset 50ms linear,
+    background-color 150ms ease,
+    color 150ms ease;
+  background: var(--button-face-pressed);
+  color: var(--button-base);
+}
+
+.button:focus-visible {
+  outline: 2px solid #d9bd56;
+  outline-offset: 4px;
 }
 
 .button.contact {
   flex: 1 0 0;
   width: 1px;
-  padding: 16px;
   font-size: 14px;
   font-weight: 600;
   letter-spacing: -0.04em;
@@ -1279,10 +2197,7 @@ p {
 }
 
 .button.square {
-  width: 51px;
-  height: 51px;
-  flex: none;
-  padding: 16px;
+  width: 70px;
 }
 
 .icon {
@@ -1291,21 +2206,16 @@ p {
   height: 20px;
 }
 
-.outline-icon {
-  fill: none;
-  stroke: currentColor;
-  stroke-linecap: round;
-  stroke-linejoin: round;
-  stroke-width: 1.8;
-}
-
 .rive-layer {
   position: absolute;
   z-index: 3;
   top: calc(50% - 79px);
-  left: 50%;
+  left: 50.4%;
+  /* The tree artboard's own shape (1030x1163), so the whole tree shows. A
+     square box made "cover" crop ~56px off the top of the canopy. Same
+     width and centre as before, so the tree keeps its size and place. */
   width: 866px;
-  height: 866px;
+  height: calc(866px * 1163 / 1030);
   transform: translate(-50%, -50%);
   pointer-events: none;
 }
@@ -1316,289 +2226,44 @@ p {
   height: 100% !important;
 }
 
-/* Rive view-model dev tool: remove this block and <RiveDevPanel /> for production. */
-.rive-dev-panel {
-  display: none;
-  position: fixed;
-  right: 16px;
-  bottom: 16px;
-  z-index: 20;
-  display: flex;
-  width: min(360px, calc(100vw - 32px));
-  max-height: min(680px, calc(100vh - 32px));
-  flex-direction: column;
-  gap: 12px;
-  overflow: auto;
-  border: 1px solid rgba(255, 255, 255, 0.14);
-  border-radius: 10px;
-  background: rgba(4, 18, 46, 0.94);
-  color: #ffffff;
-  padding: 12px;
-  box-shadow: 0 20px 60px rgba(4, 18, 46, 0.28);
-  font-family: "Geist", "Geist Placeholder", sans-serif;
+/* Rive needs its engine and file before it can draw, so the tree would pop in
+   after the rest of the page. The canvas fades in once its first frames are
+   drawn (.is-rive-ready is added in RiveCanvas). To show the tree instantly,
+   set --rive-poster to a still of its first frame, e.g.
+   url("/portfolio-tree-poster.webp"): it shows straight away and fades out as
+   the live canvas fades in. */
+.rive-layer {
+  --rive-poster: none;
+  --rive-fade: 350ms;
 }
 
-.rive-dev-header,
-.rive-dev-code-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px;
+.rive-layer::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: var(--rive-poster) center / contain no-repeat;
+  transition: opacity var(--rive-fade) ease;
 }
 
-.rive-dev-code-actions {
-  display: flex;
-  align-items: center;
-  gap: 6px;
+.rive-layer canvas {
+  position: relative;
+  opacity: 0;
+  transition: opacity var(--rive-fade) ease;
 }
 
-.rive-dev-header div {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
+.rive-layer.is-rive-ready canvas {
+  opacity: 1;
 }
 
-.rive-dev-header strong {
-  font-size: 14px;
-  font-weight: 600;
-  line-height: 1;
+.rive-layer.is-rive-ready::before {
+  opacity: 0;
 }
 
-.rive-dev-header span,
-.rive-dev-code-head span,
-.rive-dev-note,
-.rive-dev-message {
-  color: rgba(255, 255, 255, 0.68);
-  font-size: 12px;
-  line-height: 1.35;
-}
-
-.rive-dev-row {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) minmax(112px, 150px);
-  align-items: center;
-  gap: 8px;
-}
-
-.rive-dev-row label,
-.rive-dev-row span {
-  min-width: 0;
-  overflow: hidden;
-  color: rgba(255, 255, 255, 0.86);
-  font-size: 12px;
-  line-height: 1.2;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.rive-dev-row input,
-.rive-dev-row select,
-.rive-dev-row button,
-.rive-dev-header button,
-.rive-dev-code-head button,
-.rive-dev-action,
-.rive-dev-tab {
-  border: 1px solid rgba(255, 255, 255, 0.14);
-  border-radius: 8px;
-  background: rgba(255, 255, 255, 0.08);
-  color: #ffffff;
-  font: inherit;
-  font-size: 12px;
-}
-
-.rive-dev-row input,
-.rive-dev-row select {
-  min-width: 0;
-  height: 34px;
-  padding: 0 9px;
-}
-
-.rive-dev-row input[type="color"] {
-  padding: 3px;
-}
-
-.rive-dev-color-row {
-  grid-template-columns: minmax(0, 1fr) 48px 56px;
-}
-
-.rive-dev-check {
-  cursor: pointer;
-}
-
-.rive-dev-check input {
-  justify-self: end;
-  width: 18px;
-  height: 18px;
-}
-
-.rive-dev-row button,
-.rive-dev-header button,
-.rive-dev-code-head button,
-.rive-dev-action,
-.rive-dev-tab {
-  min-height: 32px;
-  padding: 0 10px;
-  cursor: pointer;
-}
-
-.rive-dev-action {
-  width: 100%;
-}
-
-.rive-dev-controls {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-}
-
-.rive-dev-code {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-}
-
-.rive-dev-code pre {
-  max-height: 180px;
-  margin: 0;
-  overflow: auto;
-  border-radius: 8px;
-  background: rgba(0, 0, 0, 0.22);
-  padding: 10px;
-  color: rgba(255, 255, 255, 0.86);
-  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
-  font-size: 11px;
-  line-height: 1.45;
-  white-space: pre-wrap;
-}
-
-.rive-dev-message {
-  margin: 0;
-}
-
-.rive-dev-tab {
-  position: fixed;
-  right: 16px;
-  bottom: 16px;
-  z-index: 20;
-  background: #03112d;
-}
-
-.vine-dev-panel {
-  position: fixed;
-  left: 16px;
-  bottom: 16px;
-  z-index: 20;
-  display: flex;
-  width: min(340px, calc(100vw - 32px));
-  max-height: min(760px, calc(100vh - 32px));
-  flex-direction: column;
-  gap: 12px;
-  overflow: auto;
-  border: 1px solid rgba(255, 255, 255, 0.14);
-  border-radius: 10px;
-  background: rgba(4, 18, 46, 0.94);
-  color: #ffffff;
-  padding: 12px;
-  box-shadow: 0 20px 60px rgba(4, 18, 46, 0.28);
-  font-family: "Geist", "Geist Placeholder", sans-serif;
-}
-
-.vine-dev-header {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px;
-}
-
-.vine-dev-header div,
-.vine-dev-group {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-}
-
-.vine-dev-header strong {
-  font-size: 14px;
-  font-weight: 600;
-  line-height: 1;
-}
-
-.vine-dev-header span,
-.vine-dev-group > span,
-.vine-dev-message {
-  color: rgba(255, 255, 255, 0.68);
-  font-size: 12px;
-  line-height: 1.35;
-}
-
-.vine-dev-group {
-  border-top: 1px solid rgba(255, 255, 255, 0.1);
-  padding-top: 10px;
-}
-
-.vine-dev-row {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) minmax(118px, 150px);
-  align-items: center;
-  gap: 8px;
-}
-
-.vine-dev-row label {
-  min-width: 0;
-  overflow: hidden;
-  color: rgba(255, 255, 255, 0.86);
-  font-size: 12px;
-  line-height: 1.2;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.vine-dev-row input,
-.vine-dev-row select,
-.vine-dev-panel button,
-.vine-dev-tab {
-  border: 1px solid rgba(255, 255, 255, 0.14);
-  border-radius: 8px;
-  background: rgba(255, 255, 255, 0.08);
-  color: #ffffff;
-  font: inherit;
-  font-size: 12px;
-}
-
-.vine-dev-row input,
-.vine-dev-row select {
-  min-width: 0;
-  height: 34px;
-  padding: 0 9px;
-}
-
-.vine-dev-row input[type="color"] {
-  padding: 3px;
-}
-
-.vine-dev-actions {
-  display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: 8px;
-}
-
-.vine-dev-message {
-  margin: 0;
-}
-
-.vine-dev-panel button,
-.vine-dev-tab {
-  min-height: 32px;
-  padding: 0 10px;
-  cursor: pointer;
-}
-
-.vine-dev-tab {
-  position: fixed;
-  left: 16px;
-  bottom: 16px;
-  z-index: 20;
-  background: #03112d;
+@media (prefers-reduced-motion: reduce) {
+  .rive-layer::before,
+  .rive-layer canvas {
+    transition: none;
+  }
 }
 
 .book-dev-panel {
@@ -1819,149 +2484,6 @@ p {
   background: #03112d;
 }
 
-.slice-dev-panel {
-  position: fixed;
-  z-index: 24;
-  display: flex;
-  width: min(360px, calc(100vw - 32px));
-  max-height: calc(100vh - 32px);
-  flex-direction: column;
-  gap: 10px;
-  overflow: auto;
-  border: 1px solid rgba(255, 255, 255, 0.16);
-  border-radius: 12px;
-  padding: 14px;
-  background: rgba(4, 17, 46, 0.94);
-  box-shadow: 0 20px 60px rgba(0, 0, 0, 0.26);
-  color: #ffffff;
-  font-family: Inter, ui-sans-serif, system-ui, sans-serif;
-}
-
-.slice-dev-header {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  cursor: grab;
-  user-select: none;
-}
-
-.slice-dev-header strong {
-  font-size: 13px;
-}
-
-.slice-dev-help {
-  margin: 0;
-  color: rgba(255, 255, 255, 0.68);
-  font-size: 12px;
-  line-height: 1.4;
-}
-
-.slice-dev-panel .book-dev-row,
-.slice-dev-row,
-.slice-dev-mode-row,
-.slice-dev-check {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) minmax(136px, 180px);
-  align-items: center;
-  gap: 8px;
-}
-
-.slice-dev-section {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  border-top: 1px solid rgba(255, 255, 255, 0.1);
-  padding-top: 10px;
-}
-
-.slice-dev-section > span,
-.slice-dev-section-header span,
-.slice-dev-check span {
-  overflow: hidden;
-  color: rgba(255, 255, 255, 0.86);
-  font-size: 12px;
-  line-height: 1.2;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.slice-dev-section-header {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-}
-
-.slice-dev-guide-row {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) 72px;
-  gap: 8px;
-}
-
-.slice-dev-guide-row .book-dev-row {
-  grid-template-columns: 44px minmax(0, 1fr);
-}
-
-.slice-dev-panel button,
-.slice-dev-tab,
-.slice-dev-row select,
-.slice-dev-mode-row select,
-.slice-dev-check input {
-  border: 1px solid rgba(255, 255, 255, 0.14);
-  border-radius: 8px;
-  background: rgba(255, 255, 255, 0.08);
-  color: #ffffff;
-  font: inherit;
-  font-size: 12px;
-}
-
-.slice-dev-row select,
-.slice-dev-mode-row select {
-  height: 34px;
-  min-width: 0;
-  padding: 0 9px;
-}
-
-.slice-dev-panel button,
-.slice-dev-tab {
-  min-height: 32px;
-  padding: 0 10px;
-  cursor: pointer;
-}
-
-.slice-dev-check input {
-  justify-self: end;
-  width: 18px;
-  height: 18px;
-}
-
-.slice-dev-actions {
-  display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: 8px;
-}
-
-.slice-dev-message {
-  margin: 0;
-  color: rgba(255, 255, 255, 0.76);
-  font-size: 12px;
-}
-
-.slice-panel-dragging,
-.slice-panel-dragging * {
-  cursor: grabbing !important;
-  user-select: none !important;
-}
-
-.slice-dev-tab {
-  position: fixed;
-  right: 204px;
-  bottom: 16px;
-  z-index: 20;
-  background: #03112d;
-}
-
 @media (max-width: 640px) {
   .book-dev-panel {
     left: 8px !important;
@@ -1981,12 +2503,257 @@ p {
   }
 }
 
-div > main.page > aside.vine-dev-panel {
+div > main.page > aside.book-dev-panel {
   /* source: http://127.0.0.1:5173/ */
   height: 350px;
 }
 
-div > main.page > aside.book-dev-panel {
-  /* source: http://127.0.0.1:5173/ */
-  height: 350px;
+/* ---- Butterflies (src/butterflies.js) ---------------------------------
+   A butterfly is .butterfly > .butterfly-body > img.butterfly-wings (one
+   shared bitmap of both wings). It flaps by squashing the pair towards the
+   body (Rive: scaleX 0.65 -> 0.17), on the compositor. */
+.butterfly {
+  --butterfly-width: 40px;
+  position: absolute;
+  width: var(--butterfly-width);
+  /* The wing pair's proportions (176 x 132). */
+  height: calc(var(--butterfly-width) * 132 / 176);
+  /* Centred on its body (57.6% down: the wings' hinge). */
+  margin: calc(var(--butterfly-width) * -0.432) 0 0 calc(var(--butterfly-width) * -0.5);
+  pointer-events: none;
+}
+
+.butterfly-body {
+  position: absolute;
+  inset: 0;
+}
+
+.butterfly-wings {
+  position: absolute;
+  inset: 0;
+  display: block;
+  width: 100%;
+  height: 100%;
+  user-select: none;
+  transform-origin: 50% 57.6%;
+  animation: butterfly-flap var(--flap, 180ms) cubic-bezier(0.45, 0, 0.55, 1) infinite alternate;
+}
+
+@keyframes butterfly-flap {
+  from {
+    transform: scaleX(1);
+  }
+
+  to {
+    transform: scaleX(0.26);
+  }
+}
+
+/* Butterflies riding the "Chapter 1" sheet (FlipBook): a layer on the
+   sheet's back face, turned to face the same way, and lifted just off it
+   (well under BOOK_SHEET_DEPTH_STEP). Facing away from the viewer until the
+   sheet turns past upright, so they're hidden while it lies on the right. */
+.sheet-butterflies {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  transform: rotateY(180deg) translateZ(0.2px);
+  transform-style: preserve-3d;
+}
+
+.sheet-butterflies .butterfly {
+  backface-visibility: hidden;
+}
+
+@media (max-width: 600px) {
+  .sheet-butterflies {
+    transform: rotateX(180deg) translateZ(0.2px);
+  }
+}
+
+/* Butterflies lying over the rock page (launchBookButterflies): a layer
+   in the book's 3D scene, at their own depth between that page and the
+   sheet above, so they're hidden until that sheet turns away. */
+.book-butterflies {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  transform-style: preserve-3d;
+}
+
+/* While they're out, the page under them stays flat on hover: lifted, it
+   would rise through them and cover them. */
+.book-composition.is-butterflies-out .book-sheet.is-active-forward:not(:disabled):not(.is-animating):hover {
+  transform: translateZ(var(--sheet-depth, 0px)) rotateY(0deg);
+}
+
+@media (max-width: 600px) {
+  .book-composition.is-butterflies-out .book-sheet.is-active-forward:not(:disabled):not(.is-animating):hover {
+    transform: translateZ(var(--sheet-depth, 0px)) rotateX(0deg);
+  }
+}
+
+/* Sitting on a page before take-off: the slow open-and-close of the idle
+   butterflies (butterfly-rest), faster. */
+.butterfly.is-resting .butterfly-wings {
+  animation: butterfly-rest var(--rest, 2.6s) ease-in-out var(--rest-delay, 0s) infinite;
+}
+
+/* Resting butterflies around the book (src/idle-butterflies.jsx). One
+   animation each: the wings slowly close halfway (rising a little) and open
+   again, then give a quick double flutter; --rest / --rest-delay vary per
+   butterfly. */
+.idle-butterflies {
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  pointer-events: none;
+}
+
+.butterfly.is-idle .butterfly-body {
+  transform: rotate(var(--tilt, 0deg));
+}
+
+.butterfly.is-idle .butterfly-wings {
+  animation: butterfly-rest var(--rest, 6s) ease-in-out var(--rest-delay, 0s) infinite;
+}
+
+.idle-butterflies.is-paused .butterfly-wings {
+  animation-play-state: paused;
+}
+
+@keyframes butterfly-rest {
+  0%,
+  100% {
+    transform: translateY(0) scaleX(1);
+  }
+
+  38%,
+  52% {
+    transform: translateY(-3px) scaleX(0.5);
+  }
+
+  72% {
+    transform: translateY(0) scaleX(1);
+  }
+
+  77%,
+  85% {
+    transform: translateY(-1px) scaleX(0.3);
+  }
+
+  81%,
+  89% {
+    transform: translateY(0) scaleX(1);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .butterfly.is-idle .butterfly-wings {
+    animation: none;
+  }
+}
+
+@media (max-width: 600px) {
+  .idle-butterflies {
+    display: none;
+  }
+}
+
+/* ---- Page loader (src/page-loader.jsx) ---------------------------------
+   Covers the page while fonts, Rive files and images load: a flapping
+   butterfly (the shared wing sprite) over a thin progress bar. Fades out
+   on the compositor, then unmounts. */
+html.is-page-loading,
+html.is-page-loading body {
+  overflow: hidden;
+}
+
+.page-loader {
+  position: fixed;
+  inset: 0;
+  z-index: 1000;
+  display: grid;
+  place-items: center;
+  background: #ffffff;
+  transition: opacity var(--loader-fade, 450ms) ease;
+}
+
+.page-loader.is-done {
+  opacity: 0;
+  pointer-events: none;
+}
+
+.page-loader-mark {
+  display: grid;
+  justify-items: center;
+  gap: 18px;
+}
+
+.page-loader-butterfly {
+  --butterfly-width: 44px;
+  --flap: 220ms;
+  position: relative;
+  margin: 0;
+  animation: page-loader-hover 1.4s ease-in-out infinite alternate;
+}
+
+@keyframes page-loader-hover {
+  from {
+    transform: translateY(3px) rotate(-6deg);
+  }
+
+  to {
+    transform: translateY(-3px) rotate(6deg);
+  }
+}
+
+.page-loader-bar {
+  width: 120px;
+  height: 3px;
+  overflow: hidden;
+  border-radius: 3px;
+  background: rgba(251, 116, 214, 0.18);
+}
+
+.page-loader-bar::after {
+  content: "";
+  display: block;
+  height: 100%;
+  border-radius: inherit;
+  background: #fb74d6;
+  transform-origin: left;
+  transform: scaleX(var(--loader-progress, 0));
+  transition: transform 300ms ease-out;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .page-loader-butterfly,
+  .page-loader-butterfly .butterfly-wings {
+    animation: none;
+  }
+}
+
+/* ---- Lite mode (src/performance-mode.js) -------------------------------
+   On a struggling device, slow connection or low battery: drop the effects
+   that cost the most to draw. Blur and blend modes make the GPU redraw
+   everything under them each frame; resting butterflies stop moving. */
+html.is-lite .copy-card {
+  --reveal-blur-amount: 0px;
+}
+
+html.is-lite .vine-reveal-glow {
+  display: none;
+}
+
+html.is-lite .butterfly.is-idle .butterfly-wings {
+  animation: none;
+}
+
+/* ---- Page asleep (src/page-sleep.js) -----------------------------------
+   The visitor is elsewhere: every CSS animation holds where it is. */
+html.is-asleep *,
+html.is-asleep *::before,
+html.is-asleep *::after {
+  animation-play-state: paused !important;
 }
