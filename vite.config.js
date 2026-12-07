@@ -243,9 +243,14 @@ function bookConfigWriter() {
 // Preload the Rive engine (hashed by Vite) from index.html so the ~800 KB wasm
 // downloads alongside the JS bundle instead of after it has run.
 function preloadRiveWasm() {
+  // The build's base ("/" normally, "./" for a copy served from a subfolder).
+  let base = "/";
   return {
     name: "preload-rive-wasm",
     apply: "build",
+    configResolved(config) {
+      base = config.base;
+    },
     transformIndexHtml(html, context) {
       const wasm = Object.values(context.bundle || {}).find(
         (asset) => asset.type === "asset" && asset.fileName.endsWith(".wasm"),
@@ -254,7 +259,7 @@ function preloadRiveWasm() {
       return [
         {
           tag: "link",
-          attrs: { rel: "preload", href: `/${wasm.fileName}`, as: "fetch", type: "application/wasm", crossorigin: "" },
+          attrs: { rel: "preload", href: `${base}${wasm.fileName}`, as: "fetch", type: "application/wasm", crossorigin: "" },
           injectTo: "head",
         },
       ];

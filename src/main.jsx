@@ -1,3 +1,5 @@
+// First: only active in the artifact copy (see the file).
+import "./riv-as-text";
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { Alignment, Fit, Layout, Rive } from "@rive-app/webgl2";
@@ -353,7 +355,7 @@ function RiveCanvas({ onReady }) {
 
     sizeCanvas();
     riveInstance = new Rive({
-      src: "/portfolio-tree.riv",
+      src: `${import.meta.env.BASE_URL}portfolio-tree.riv`,
       canvas,
       artboard: "main",
       stateMachines: "State Machine 1",
@@ -1550,10 +1552,10 @@ function ProceduralVines({ configs, colors: vineColors, ready }) {
 }
 
 const TICKER_LOGOS = [
-  { src: "/logo-black-2.svg", alt: "PIG GY", className: "logo-ticker-black" },
-  { src: "/logo-sheepy.svg", alt: "Sheepy", className: "logo-ticker-sheepy" },
-  { src: "/logo-nude-crock.svg", alt: "Nude Crock", className: "logo-ticker-nude-crock" },
-  { src: "/logo-metafy.svg", alt: "Metafy", className: "logo-ticker-metafy" },
+  { src: `${import.meta.env.BASE_URL}logo-black-2.svg`, alt: "PIG GY", className: "logo-ticker-black" },
+  { src: `${import.meta.env.BASE_URL}logo-sheepy.svg`, alt: "Sheepy", className: "logo-ticker-sheepy" },
+  { src: `${import.meta.env.BASE_URL}logo-nude-crock.svg`, alt: "Nude Crock", className: "logo-ticker-nude-crock" },
+  { src: `${import.meta.env.BASE_URL}logo-metafy.svg`, alt: "Metafy", className: "logo-ticker-metafy" },
 ];
 
 function LogoTickerGroup({ hidden = false }) {
@@ -2077,22 +2079,22 @@ function FlipBook({ config }) {
         <div className="book-decoration-layer" aria-hidden="true">
           <img
             className="book-gold-corner book-gold-corner-top-left"
-            src="/gold-1.svg" loading="lazy" decoding="async"
+            src={`${import.meta.env.BASE_URL}gold-1.svg`} loading="lazy" decoding="async"
             alt=""
           />
           <img
             className="book-gold-corner book-gold-corner-top-right"
-            src="/gold-1.svg" loading="lazy" decoding="async"
+            src={`${import.meta.env.BASE_URL}gold-1.svg`} loading="lazy" decoding="async"
             alt=""
           />
           <img
             className="book-gold-corner book-gold-corner-bottom-left"
-            src="/gold-2.svg" loading="lazy" decoding="async"
+            src={`${import.meta.env.BASE_URL}gold-2.svg`} loading="lazy" decoding="async"
             alt=""
           />
           <img
             className="book-gold-corner book-gold-corner-bottom-right"
-            src="/gold-2.svg" loading="lazy" decoding="async"
+            src={`${import.meta.env.BASE_URL}gold-2.svg`} loading="lazy" decoding="async"
             alt=""
           />
           <div className="book-stage-backplate" />
@@ -2213,9 +2215,9 @@ function BookCover({ open, done, depth }) {
           change sides mid-swing with no jump. */}
       <div className="book-cover-face book-cover-front">
         <div className="decoration-book decoration-book-tab book-cover-front-tab" />
-        {corner("top-right", "/gold-1.svg")}
-        {corner("bottom-left", "/gold-2.svg")}
-        {corner("bottom-right", "/gold-2.svg")}
+        {corner("top-right", `${import.meta.env.BASE_URL}gold-1.svg`)}
+        {corner("bottom-left", `${import.meta.env.BASE_URL}gold-2.svg`)}
+        {corner("bottom-right", `${import.meta.env.BASE_URL}gold-2.svg`)}
         <div className="book-cover-board">
           <div className="book-cover-frame" />
           <p className="book-cover-title">
@@ -2234,9 +2236,9 @@ function BookCover({ open, done, depth }) {
         <div className="book-cover-edge book-cover-edge-2" />
         <div className="decoration-book decoration-book-tab book-cover-tab" />
         <div className="book-cover-board" />
-        {corner("top-left", "/gold-1.svg")}
-        {corner("top-right-inside", "/gold-1.svg")}
-        {corner("bottom-left-inside", "/gold-2.svg")}
+        {corner("top-left", `${import.meta.env.BASE_URL}gold-1.svg`)}
+        {corner("top-right-inside", `${import.meta.env.BASE_URL}gold-1.svg`)}
+        {corner("bottom-left-inside", `${import.meta.env.BASE_URL}gold-2.svg`)}
         <div className="book-cover-page" />
       </div>
     </div>
@@ -3561,31 +3563,31 @@ function App() {
         <LogoTicker />
         <img
           className="corner-illustration corner-illustration-left"
-          src="/frame-left.svg"
+          src={`${import.meta.env.BASE_URL}frame-left.svg`}
           alt=""
           aria-hidden="true"
         />
         <img
           className="corner-illustration corner-illustration-right"
-          src="/frame-right.svg"
+          src={`${import.meta.env.BASE_URL}frame-right.svg`}
           alt=""
           aria-hidden="true"
         />
         <img
           className="ground-illustration ground-illustration-crystal-left"
-          src="/crystal-3.svg"
+          src={`${import.meta.env.BASE_URL}crystal-3.svg`}
           alt=""
           aria-hidden="true"
         />
         <img
           className="ground-illustration ground-illustration-stone"
-          src="/stone.svg"
+          src={`${import.meta.env.BASE_URL}stone.svg`}
           alt=""
           aria-hidden="true"
         />
         <img
           className="ground-illustration ground-illustration-crystal-right"
-          src="/crystal-4.svg"
+          src={`${import.meta.env.BASE_URL}crystal-4.svg`}
           alt=""
           aria-hidden="true"
         />
